@@ -20,7 +20,15 @@ internal enum class UpdateAction(val label: String) {
 }
 internal enum class UpdateBusy { NONE, CHECKING, DOWNLOADING }
 
-internal data class UpdatePanel(val status: String, val detail: String, val actions: List<UpdateAction>)
+internal data class UpdateActionRequest(val action: UpdateAction, val approval: InstallApproval? = null)
+internal data class UpdatePanel(
+    val status: String, val detail: String, val actions: List<UpdateAction>,
+    val approval: InstallApproval? = null
+) {
+    fun request(action: UpdateAction) = UpdateActionRequest(
+        action, approval.takeIf { action == UpdateAction.CONFIRM || action == UpdateAction.CANCEL }
+    )
+}
 
 internal fun updatePanel(state: UpdateState, busy: UpdateBusy = UpdateBusy.NONE): UpdatePanel {
     fun panel(status: String, detail: String = "", vararg choices: UpdateAction) =
@@ -35,6 +43,7 @@ internal fun updatePanel(state: UpdateState, busy: UpdateBusy = UpdateBusy.NONE)
         UpdateState.Current -> panel("当前没有可用更新", "", UpdateAction.CHECK)
         is UpdateState.Offered -> panel("发现新版", details(state.notice), UpdateAction.LATER, UpdateAction.DOWNLOAD)
         is UpdateState.AwaitUser -> panel("安装包已校验", details(state.notice), UpdateAction.CANCEL, UpdateAction.CONFIRM)
+            .copy(approval = state.approval)
         UpdateState.Deferred -> panel("已选择稍后更新", "", UpdateAction.CHECK)
         UpdateState.Cancelled -> panel("更新已取消", "当前版本保留。", UpdateAction.CHECK)
         UpdateState.AwaitRestart -> panel("等待系统安装结果", "重新打开应用后核对实际版本。")
@@ -57,37 +66,50 @@ internal fun updatePanel(state: UpdateState, busy: UpdateBusy = UpdateBusy.NONE)
 }
 
 /** Pure settings subpage. No network, implicit install or access to credentials. Wire BACK to
- * the enclosing settings route; dismiss/cancel any outstanding task before leaving it.
+ * the enclosing settings route. Dispatch actions on the serialized worker. Back queues the
+ * cancellation bound to the displayed stage (or the active download token), then navigates.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun TvUpdateSettings(
-    state: UpdateState, onAction: (UpdateAction) -> Unit, onBack: () -> Unit,
+    state: UpdateState, onAction: (UpdateActionRequest) -> Unit, onBack: () -> Unit,
     busy: UpdateBusy = UpdateBusy.NONE
 ) {
     val panel = updatePanel(state, busy)
-    val requesters = remember { UpdateAction.entries.associateWith { FocusRequester() } }
+    val requesters = remember(panel.approval) { UpdateAction.entries.associateWith { FocusRequester() } }
+    val back = {
+        when {
+            UpdateAction.CANCEL in panel.actions -> onAction(panel.request(UpdateAction.CANCEL))
+            UpdateAction.LATER in panel.actions -> onAction(panel.request(UpdateAction.LATER))
+        }
+        onBack()
+    }
     Stage { u ->
         Column(Modifier.offset(u.d(TvGuide.SIDE), u.d(85)).width(u.d(TvGuide.WIDTH - 2 * TvGuide.SIDE)),
             verticalArrangement = Arrangement.spacedBy(u.d(28))) {
             Label("应用更新", u.d(68), bold = true)
             Label(panel.status, u.d(44))
             if (panel.detail.isNotEmpty()) Label(panel.detail, u.d(32), Muted, lines = 6)
-            Row(horizontalArrangement = Arrangement.spacedBy(u.d(24))) {
-                panel.actions.forEachIndexed { i, action ->
-                    Choice(action.label, u, Modifier.focusRequester(requesters.getValue(action)).focusProperties {
-                        left = panel.actions.getOrNull(i - 1)?.let(requesters::getValue) ?: FocusRequester.Cancel
-                        right = panel.actions.getOrNull(i + 1)?.let(requesters::getValue) ?: FocusRequester.Cancel
-                        up = FocusRequester.Cancel
-                        down = FocusRequester.Cancel
-                    }) {
-                        if (action == UpdateAction.BACK) onBack() else onAction(action)
+            // Recreate the controls on a new approval, even for identical visible release notes.
+            // It prevents a held button gesture on the old control approving a new stage.
+            key(panel.approval) {
+                Row(horizontalArrangement = Arrangement.spacedBy(u.d(24))) {
+                    panel.actions.forEachIndexed { i, action ->
+                        val request = panel.request(action)
+                        Choice(action.label, u, Modifier.focusRequester(requesters.getValue(action)).focusProperties {
+                            left = panel.actions.getOrNull(i - 1)?.let(requesters::getValue) ?: FocusRequester.Cancel
+                            right = panel.actions.getOrNull(i + 1)?.let(requesters::getValue) ?: FocusRequester.Cancel
+                            up = FocusRequester.Cancel
+                            down = FocusRequester.Cancel
+                        }) {
+                            if (action == UpdateAction.BACK) back() else onAction(request)
+                        }
                     }
                 }
             }
         }
         // Offer: focus "later"; verified file: focus "cancel". Never preselect an install.
-        LaunchedEffect(panel.actions) { requesters.getValue(panel.actions.first()).requestFocus() }
+        LaunchedEffect(panel.actions, panel.approval) { requesters.getValue(panel.actions.first()).requestFocus() }
     }
-    BackHandler(onBack = onBack)
+    BackHandler(onBack = back)
 }

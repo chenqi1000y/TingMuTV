@@ -20,7 +20,7 @@ internal class UpdateCoordinator(config: UpdateConfig? = null, private val ports
     private data class Offer(val release: Release, val installed: InstalledApp) {
         val notice get() = UpdateNotice(release.versionName, release.sizeBytes, release.notes)
     }
-    private data class Prepared(val offer: Offer, val file: SealedUpdate)
+    private data class Prepared(val offer: Offer, val file: SealedUpdate, val approval: InstallApproval)
 
     private val policy = config?.takeIf { channelPattern.matches(it.channel) && it.maxDownloadBytes in 1..MAX_APK }
         ?.let { c -> UpdateAddress.backend(c)?.let { host ->
@@ -80,9 +80,9 @@ internal class UpdateCoordinator(config: UpdateConfig? = null, private val ports
     }
 
     fun defer(): UpdateState {
-        if (state !is UpdateState.Offered && state !is UpdateState.AwaitUser) return state
+        // Back/later may drop an offer, but a verified stage needs its own cancellation token.
+        if (prepared != null || offer == null) return state
         offer = null
-        dropPrepared()
         return if (cleanupFault) fail(UpdateError.CLEANUP) else set(UpdateState.Deferred)
     }
 
@@ -96,7 +96,7 @@ internal class UpdateCoordinator(config: UpdateConfig? = null, private val ports
         if (cleanupFault) return fail(UpdateError.CLEANUP)
         val old = readInstalled(p)
         if (old == null || old != target.installed) { offer = null; return fail(UpdateError.CHANGED) }
-        prepareDownload(p, rules, target, old, cancel)
+        if (prepareDownload(p, rules, target, old, cancel) == UpdateState.Cancelled) offer = null
         return if (cleanupFault) fail(UpdateError.CLEANUP) else state
     }
 
@@ -141,9 +141,10 @@ internal class UpdateCoordinator(config: UpdateConfig? = null, private val ports
             if (apk == null || apk.packageName != old.packageName || apk.versionCode != target.release.versionCode ||
                 apk.minSdk != target.release.minSdk || apk.minSdk > old.sdk ||
                 normalizedSigners(apk.signerSha256) != old.signerSha256) return fail(UpdateError.VERIFY)
-            prepared = Prepared(target, file)
+            val approval = InstallApproval()
+            prepared = Prepared(target, file, approval)
             sealed = null
-            return set(UpdateState.AwaitUser(target.notice))
+            return set(UpdateState.AwaitUser(target.notice, approval))
         } catch (_: Exception) {
             return if (cancel.cancelled) set(UpdateState.Cancelled) else fail(UpdateError.DOWNLOAD)
         } finally {
@@ -152,23 +153,23 @@ internal class UpdateCoordinator(config: UpdateConfig? = null, private val ports
         }
     }
 
-    /** Separate explicit approval. Never dispatch to Android merely because a download passed.
-     * No system call has been implemented here; the future adapter must invoke the real UI.
+    /** Consume only the approval object displayed with this exact stage, including cancellation.
+     * A stale callback must not read ports or modify the current verified bytes.
      */
-    fun confirmInstall(userApproved: Boolean): UpdateState {
+    fun confirmInstall(approval: InstallApproval, userApproved: Boolean): UpdateState {
         val p = ports ?: return set(UpdateState.NotConfigured)
+        if (policy == null) return set(UpdateState.NotConfigured)
         if (state !is UpdateState.AwaitUser) return state
         val ready = prepared ?: return fail(UpdateError.CHANGED)
+        if (ready.approval !== approval) return state
         prepared = null
+        offer = null
         var result: UpdateState
         try {
             result = when {
                 !userApproved -> UpdateState.Cancelled
                 cleanupFault -> UpdateState.Failed(UpdateError.CLEANUP)
-                readInstalled(p) != ready.offer.installed -> {
-                    offer = null
-                    UpdateState.Failed(UpdateError.CHANGED)
-                }
+                readInstalled(p) != ready.offer.installed -> UpdateState.Failed(UpdateError.CHANGED)
                 p.checkpoint.read() != null -> UpdateState.AwaitRestart
                 else -> requestSystem(p, ready)
             }
@@ -183,27 +184,37 @@ internal class UpdateCoordinator(config: UpdateConfig? = null, private val ports
     /** Call from OS rejection/cancellation observer for this one handoff, not a page result. */
     fun systemDidNotInstall(requestId: UUID, cancelled: Boolean): UpdateState {
         val p = ports ?: return set(UpdateState.NotConfigured)
-        if (state != UpdateState.AwaitRestart) return state
+        if (policy == null) return set(UpdateState.NotConfigured)
+        // A transient verify failure must not orphan a correctly identified terminal result.
+        if (state != UpdateState.AwaitRestart && state != UpdateState.Failed(UpdateError.RESTART)) return state
         return try {
             if (p.checkpoint.read()?.requestId != requestId) return state
             p.checkpoint.clear()
-            if (cancelled) set(UpdateState.Cancelled) else fail(UpdateError.SYSTEM)
-        } catch (_: Exception) { fail(UpdateError.SYSTEM) }
+            if (cleanupFault) fail(UpdateError.CLEANUP)
+            else if (cancelled) set(UpdateState.Cancelled) else fail(UpdateError.SYSTEM)
+        } catch (_: Exception) { set(UpdateState.AwaitRestart) }
     }
 
     /** Call on process startup with a real installed-version reader. Never install automatically. */
     fun verifyAfterRestart(): UpdateState {
         val p = ports ?: return set(UpdateState.NotConfigured)
-        val marker = try { p.checkpoint.read() } catch (_: Exception) { return fail(UpdateError.RESTART) }
-            ?: return state
+        if (policy == null) return set(UpdateState.NotConfigured)
+        val marker = try { p.checkpoint.read() } catch (_: Exception) {
+            return failAndRetire(UpdateError.RESTART)
+        } ?: return state
+        dropPrepared()
+        offer = null
         val current = readInstalled(p) ?: return fail(UpdateError.RESTART)
         val markerSigners = normalizedSigners(marker.signerSha256)
-        val updated = marker.previousVersion > 0 && marker.targetVersion > marker.previousVersion &&
-            current.packageName == marker.packageName && current.versionCode == marker.targetVersion &&
-            markerSigners != null && current.signerSha256 == markerSigners
+        val comparable = marker.previousVersion > 0 && marker.targetVersion > marker.previousVersion &&
+            current.packageName == marker.packageName && markerSigners != null &&
+            current.signerSha256 == markerSigners
+        // An unchanged installation only proves the update has not landed yet.
+        if (comparable && current.versionCode == marker.previousVersion) return set(UpdateState.AwaitRestart)
+        if (!comparable || current.versionCode != marker.targetVersion) return fail(UpdateError.RESTART)
         return try {
             p.checkpoint.clear()
-            if (updated) set(UpdateState.Updated(current.versionCode)) else fail(UpdateError.RESTART)
+            set(UpdateState.Updated(current.versionCode))
         } catch (_: Exception) { fail(UpdateError.RESTART) }
     }
 
@@ -212,11 +223,11 @@ internal class UpdateCoordinator(config: UpdateConfig? = null, private val ports
         val requestId = UUID.randomUUID()
         p.checkpoint.save(PendingUpgrade(requestId, old.packageName, old.versionCode,
             ready.offer.release.versionCode, old.signerSha256))
-        val result = try { p.system.request(ready.file, requestId) } catch (_: Exception) { SystemOutcome.FAILED }
-        if (result == SystemOutcome.HANDED_OFF) {
-            offer = null
+        val result = try { p.system.request(ready.file, requestId) } catch (_: Exception) {
+            // Android may have accepted an immutable copy already. Do not permit a duplicate.
             return UpdateState.AwaitRestart
         }
+        if (result == SystemOutcome.HANDED_OFF) return UpdateState.AwaitRestart
         p.checkpoint.clear()
         return if (result == SystemOutcome.CANCELLED) UpdateState.Cancelled else UpdateState.Failed(UpdateError.SYSTEM)
     }
@@ -228,7 +239,16 @@ internal class UpdateCoordinator(config: UpdateConfig? = null, private val ports
             set(UpdateState.AwaitRestart)
             true
         }
-    } catch (_: Exception) { fail(UpdateError.CHANGED); true }
+    } catch (_: Exception) {
+        failAndRetire(UpdateError.CHANGED)
+        true
+    }
+
+    private fun failAndRetire(error: UpdateError): UpdateState {
+        dropPrepared()
+        offer = null
+        return fail(if (cleanupFault) UpdateError.CLEANUP else error)
+    }
 
     private fun readInstalled(p: UpdatePorts): InstalledApp? {
         val read = try { p.installed.read() } catch (_: Exception) { null } ?: return null

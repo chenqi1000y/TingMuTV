@@ -22,13 +22,16 @@ internal data class Release(
 )
 
 internal data class UpdateNotice(val versionName: String, val sizeBytes: Long, val notes: String)
+/** Single-use, process-local object identity of one verified staged file; never persisted. */
+internal class InstallApproval
+
 internal enum class UpdateError { CHECK, RESPONSE, INCOMPATIBLE, DOWNLOAD, VERIFY, CHANGED, SYSTEM, CLEANUP, RESTART }
 internal sealed interface UpdateState {
     object Idle : UpdateState
     object NotConfigured : UpdateState
     object Current : UpdateState
     data class Offered(val notice: UpdateNotice) : UpdateState
-    data class AwaitUser(val notice: UpdateNotice) : UpdateState
+    data class AwaitUser(val notice: UpdateNotice, val approval: InstallApproval) : UpdateState
     object Deferred : UpdateState
     object Cancelled : UpdateState
     object AwaitRestart : UpdateState
@@ -90,7 +93,9 @@ internal enum class SystemOutcome { HANDED_OFF, CANCELLED, FAILED }
 internal fun interface SystemInstallConfirmation {
     /** Only the native Android system confirmation flow is allowed. No background install.
      * HANDED_OFF means the platform took ownership of an immutable copy before returning.
-     * It does not mean the update installed. Denial is reported separately or on restart.
+     * It does not mean the update installed. CANCELLED/FAILED require terminal evidence that
+     * Android did not take the package; throwing means the outcome is uncertain. Report async
+     * terminal results on the serialized worker after request() returns, with the same ID.
      */
     fun request(artifact: SealedUpdate, requestId: UUID): SystemOutcome
 }

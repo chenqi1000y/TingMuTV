@@ -25,11 +25,17 @@ class UpdateCoordinatorTest {
             assertSame(UpdateState.NotConfigured, host.check())
             assertSame(UpdateState.NotConfigured, host.defer())
             assertSame(UpdateState.NotConfigured, host.download(UpdateCancel()))
-            assertSame(UpdateState.NotConfigured, host.confirmInstall(true))
+            assertSame(UpdateState.NotConfigured, host.confirmInstall(InstallApproval(), true))
+            assertSame(UpdateState.NotConfigured, host.systemDidNotInstall(UUID.randomUUID(), true))
+            assertSame(UpdateState.NotConfigured, host.verifyAfterRestart())
+            assertSame(UpdateState.NotConfigured, host.checkAutomatically(100, false))
         }
         assertTrue(h.queries.isEmpty())
         assertTrue(h.downloads.isEmpty())
         assertEquals(0, h.installs)
+        assertEquals(0, h.installedReads)
+        assertEquals(0, h.checkpointReads)
+        assertEquals(-1L, h.lastDay)
     }
 
     @Test fun noReleaseIsNotFailureAndRequestOnlyHasApprovedParameters() {
@@ -184,11 +190,11 @@ class UpdateCoordinatorTest {
         val h = Harness()
         h.prepare()
         assertEquals(0, h.installs)
-        assertSame(UpdateState.Cancelled, h.host.confirmInstall(false))
+        assertSame(UpdateState.Cancelled, h.host.confirmInstall(h.approval(), false))
         assertTrue(h.stages.single().file!!.discarded)
         h.prepare()
         h.installed = app.copy(versionCode = 3)
-        assertEquals(UpdateState.Failed(UpdateError.CHANGED), h.host.confirmInstall(true))
+        assertEquals(UpdateState.Failed(UpdateError.CHANGED), h.host.confirmInstall(h.approval(), true))
         assertTrue(h.stages.last().file!!.discarded)
         assertEquals(0, h.installs)
         assertNull(h.marker)
@@ -201,8 +207,9 @@ class UpdateCoordinatorTest {
             h.prepare()
             val expected = if (decision == SystemOutcome.CANCELLED) UpdateState.Cancelled
                 else UpdateState.Failed(UpdateError.SYSTEM)
-            assertEquals(expected, h.host.confirmInstall(true))
-            assertEquals(expected, h.host.confirmInstall(true))
+            val approval = h.approval()
+            assertEquals(expected, h.host.confirmInstall(approval, true))
+            assertEquals(expected, h.host.confirmInstall(approval, true))
             assertEquals(1, h.installs)
             assertNull(h.marker)
             assertTrue(h.stages.single().file!!.discarded)
@@ -212,7 +219,7 @@ class UpdateCoordinatorTest {
     @Test fun delayedSystemOutcomeMustMatchTheCurrentOpaqueRequest() {
         val h = Harness()
         h.prepare()
-        assertSame(UpdateState.AwaitRestart, h.host.confirmInstall(true))
+        assertSame(UpdateState.AwaitRestart, h.host.confirmInstall(h.approval(), true))
         val expected = h.marker!!.requestId
         assertSame(UpdateState.AwaitRestart, h.host.systemDidNotInstall(UUID.randomUUID(), true))
         assertEquals(expected, h.marker!!.requestId)
@@ -224,7 +231,7 @@ class UpdateCoordinatorTest {
     @Test fun onlyActualInstalledVersionAndSignerAfterRestartCanEstablishSuccess() {
         val h = Harness()
         h.prepare()
-        assertSame(UpdateState.AwaitRestart, h.host.confirmInstall(true))
+        assertSame(UpdateState.AwaitRestart, h.host.confirmInstall(h.approval(), true))
         assertTrue(h.stages.single().file!!.discarded)
         assertNotNull(h.marker)
         h.installed = app.copy(versionCode = 2)
@@ -235,17 +242,21 @@ class UpdateCoordinatorTest {
         assertSame(UpdateState.Idle, h.newHost().verifyAfterRestart())
     }
 
-    @Test fun oldOtherAndWrongSignerInstallsAreNotSuccessAndDoNotPromptAgain() {
-        for (seen in listOf(app, app.copy(versionCode = 3),
+    @Test fun otherAndWrongSignerInstallsAreNotSuccessAndDoNotDiscardUnresolvedMarker() {
+        for (seen in listOf(app.copy(versionCode = 3),
             app.copy(versionCode = 2, signerSha256 = setOf("b".repeat(64))),
             app.copy(packageName = "com.other.app", versionCode = 2))) {
             val h = Harness()
             h.prepare()
-            h.host.confirmInstall(true)
+            h.host.confirmInstall(h.approval(), true)
             h.installed = seen
             val restarted = h.newHost()
             assertEquals(UpdateState.Failed(UpdateError.RESTART), restarted.verifyAfterRestart())
             assertEquals(1, h.installs)
+            val marker = h.marker!!
+            assertSame(UpdateState.AwaitRestart, restarted.check())
+            assertEquals(marker, h.marker)
+            assertEquals(UpdateState.Failed(UpdateError.SYSTEM), restarted.systemDidNotInstall(marker.requestId, false))
             assertNull(h.marker)
         }
     }
@@ -254,7 +265,7 @@ class UpdateCoordinatorTest {
         val h = Harness()
         h.prepare()
         h.failSave = true
-        assertEquals(UpdateState.Failed(UpdateError.SYSTEM), h.host.confirmInstall(true))
+        assertEquals(UpdateState.Failed(UpdateError.SYSTEM), h.host.confirmInstall(h.approval(), true))
         assertEquals(0, h.installs)
         assertTrue(h.stages.single().file!!.discarded)
         val other = Harness()
@@ -277,16 +288,124 @@ class UpdateCoordinatorTest {
         assertEquals(listOf(UpdateAction.CANCEL, UpdateAction.BACK), busy.actions)
         val verified = updatePanel(h.host.download(UpdateCancel()))
         assertEquals(listOf(UpdateAction.CANCEL, UpdateAction.CONFIRM, UpdateAction.BACK), verified.actions)
-        val waiting = updatePanel(h.host.confirmInstall(true))
+        assertSame(h.approval(), verified.request(UpdateAction.CANCEL).approval)
+        assertSame(h.approval(), verified.request(UpdateAction.CONFIRM).approval)
+        assertNull(busy.request(UpdateAction.CANCEL).approval)
+        val waiting = updatePanel(h.host.confirmInstall(h.approval(), true))
         assertEquals(listOf(UpdateAction.BACK), waiting.actions)
         assertFalse(waiting.status.contains("完成"))
         assertEquals(listOf(UpdateAction.BACK), updatePanel(UpdateState.Failed(UpdateError.CLEANUP)).actions)
     }
 
+    @Test fun aDelayedConfirmOrCancelNeverActsOnAnotherEvenIdenticalVerifiedStage() {
+        val h = Harness()
+        h.prepare()
+        val first = updatePanel(h.host.state)
+        val firstStage = h.stages.single().file!!
+        h.prepare()
+        val second = h.host.state as UpdateState.AwaitUser
+        val secondStage = h.stages.last().file!!
+        assertEquals(first.detail, updatePanel(second).detail)
+        val readsBefore = h.checkpointReads to h.installedReads
+        assertSame(second, h.host.confirmInstall(first.request(UpdateAction.CONFIRM).approval!!, true))
+        assertSame(second, h.host.confirmInstall(first.request(UpdateAction.CANCEL).approval!!, false))
+        assertSame(second, h.host.defer()) // An unbound Back/later action cannot touch the package.
+        assertEquals(readsBefore, h.checkpointReads to h.installedReads)
+        assertTrue(firstStage.discarded)
+        assertFalse(secondStage.discarded)
+        assertEquals(0, h.installs)
+        assertSame(UpdateState.AwaitRestart, h.host.confirmInstall(second.approval, true))
+        assertSame(UpdateState.AwaitRestart, h.host.confirmInstall(second.approval, true))
+        assertEquals(1, h.installs)
+        assertTrue(secondStage.discarded)
+    }
+
+    @Test fun failedCheckpointReadsRetireVerifiedStageOnEveryPreflightPath() {
+        val retire = listOf<(UpdateCoordinator) -> UpdateState>(
+            { it.check() }, { it.download(UpdateCancel()) }, { it.verifyAfterRestart() }
+        )
+        for (action in retire) {
+            val h = Harness()
+            h.prepare()
+            val staged = h.stages.single().file!!
+            val approval = h.approval()
+            h.failRead = true
+            val failed = action(h.host)
+            assertTrue(failed is UpdateState.Failed)
+            assertTrue(staged.discarded)
+            h.failRead = false
+            assertEquals(failed, h.host.confirmInstall(approval, true))
+            assertEquals(failed, h.host.download(UpdateCancel()))
+            assertEquals(1, h.stages.size)
+            assertEquals(0, h.installs)
+        }
+    }
+
+    @Test fun failureToDiscardAnUnreachableStageLatchesCleanup() {
+        val h = Harness()
+        h.prepare()
+        h.stages.single().file!!.failDiscard = true
+        h.failRead = true
+        assertEquals(UpdateState.Failed(UpdateError.CLEANUP), h.host.check())
+        h.failRead = false
+        assertEquals(UpdateState.Failed(UpdateError.CLEANUP), h.host.check())
+        assertEquals(1, h.queries.size)
+        assertEquals(0, h.installs)
+    }
+
+    @Test fun oldInstalledVersionKeepsHandoffMarkerUntilVerifiedTerminalOutcome() {
+        val h = Harness()
+        h.prepare()
+        assertSame(UpdateState.AwaitRestart, h.host.confirmInstall(h.approval(), true))
+        val marker = checkNotNull(h.marker)
+        val restarted = h.newHost()
+        assertSame(UpdateState.AwaitRestart, restarted.verifyAfterRestart())
+        assertSame(UpdateState.AwaitRestart, restarted.verifyAfterRestart())
+        assertSame(UpdateState.AwaitRestart, restarted.check())
+        assertEquals(marker, h.marker)
+        assertSame(UpdateState.Cancelled, restarted.systemDidNotInstall(marker.requestId, true))
+        assertNull(h.marker)
+        assertEquals(1, h.installs)
+    }
+
+    @Test fun terminalResultWithMatchingIdSurvivesTransientVersionReadFailure() {
+        val h = Harness()
+        h.prepare()
+        assertSame(UpdateState.AwaitRestart, h.host.confirmInstall(h.approval(), true))
+        val marker = checkNotNull(h.marker)
+        val restarted = h.newHost()
+        h.installed = null
+        assertEquals(UpdateState.Failed(UpdateError.RESTART), restarted.verifyAfterRestart())
+        assertEquals(marker, h.marker)
+        assertSame(UpdateState.Cancelled, restarted.systemDidNotInstall(marker.requestId, true))
+        assertNull(h.marker)
+    }
+
+    @Test fun unknownSystemHandoffDoesNotPermitDuplicateInstallation() {
+        val h = Harness()
+        h.throwOnHandoff = true
+        h.prepare()
+        assertSame(UpdateState.AwaitRestart, h.host.confirmInstall(h.approval(), true))
+        assertTrue(h.stages.single().file!!.discarded)
+        val marker = checkNotNull(h.marker)
+        val restarted = h.newHost()
+        assertSame(UpdateState.AwaitRestart, restarted.verifyAfterRestart())
+        assertSame(UpdateState.AwaitRestart, restarted.download(UpdateCancel()))
+        assertEquals(marker, h.marker)
+        assertEquals(1, h.installs)
+        h.installed = app.copy(versionCode = 2)
+        assertEquals(UpdateState.Updated(2), restarted.verifyAfterRestart())
+        assertNull(h.marker)
+    }
+
     private class FakeFile(val bytes: ByteArray) : SealedUpdate {
         var discarded = false
+        var failDiscard = false
         override fun openStream() = bytes.inputStream()
-        override fun discard() { discarded = true }
+        override fun discard() {
+            if (failDiscard) throw IOException("test")
+            discarded = true
+        }
     }
     private class FakeStage(private val failWrite: Boolean, private val failDiscard: Boolean,
                             private val corruptStaging: Boolean) : StagedDownload {
@@ -322,10 +441,14 @@ class UpdateCoordinatorTest {
         var failWrite = false
         var failDiscard = false
         var failSave = false
+        var failRead = false
+        var installedReads = 0
+        var checkpointReads = 0
+        var throwOnHandoff = false
         var corruptStaging = false
         var lastDay = -1L
         private val ports = UpdatePorts(
-            InstalledAppReader { installed },
+            InstalledAppReader { installedReads++; installed },
             ReleaseQuery { queries += it; lookup(it) },
             UpdateDownload { url, token -> downloads += url; binary(url, token) },
             UpdateStaging { FakeStage(failWrite, failDiscard, corruptStaging).also { stages += it } },
@@ -338,10 +461,15 @@ class UpdateCoordinatorTest {
                 check((file as FakeFile).bytes.contentEquals(bytes) && !file.discarded)
                 check(marker?.requestId == id)
                 installs++
+                if (throwOnHandoff) throw IOException("unknown handoff result")
                 outcome
             },
             object : UpgradeCheckpoint {
-                override fun read() = marker
+                override fun read(): PendingUpgrade? {
+                    checkpointReads++
+                    if (failRead) throw IOException("test")
+                    return marker
+                }
                 override fun save(value: PendingUpgrade) {
                     if (failSave) throw IOException("test")
                     marker = value
@@ -352,6 +480,7 @@ class UpdateCoordinatorTest {
         )
         val host = newHost()
         fun newHost(c: UpdateConfig = config) = UpdateCoordinator(c, ports)
+        fun approval() = (host.state as UpdateState.AwaitUser).approval
         fun prepare() {
             check(host.check() is UpdateState.Offered)
             check(host.download(UpdateCancel()) is UpdateState.AwaitUser)
