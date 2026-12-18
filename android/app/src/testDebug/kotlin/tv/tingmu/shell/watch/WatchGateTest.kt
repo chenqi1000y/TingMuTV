@@ -161,4 +161,59 @@ class WatchGateTest {
         assertFalse(open())
         assertEquals(1, opens); assertEquals(1, stops)
     }
+
+    @Test fun synchronousRevocationStopsViewingAndOpenReportsNoAdmission() = with(Model()) {
+        ready()
+        grant(red)
+        assertFalse(gate.open(red, WatchEntry.HOME, targets.getValue(red)) {
+            opens++
+            gate.invalidate(red)
+        })
+        assertEquals(1, opens)
+        assertEquals(1, stops)
+        assertFalse(open())
+        assertEquals(1, stops)
+    }
+
+    @Test fun synchronousPauseDisconnectAndSwitchInvalidateTheExactAdmission() {
+        val interruptions: List<(WatchGate) -> Unit> = listOf(
+            { it.foreground(false); it.foreground(true) },
+            { it.connected(false); it.connected(true) },
+            { it.select(blue); it.select(red) }
+        )
+        for (interrupt in interruptions) with(Model()) {
+            ready()
+            grant(red)
+            assertFalse(gate.open(red, WatchEntry.HOME, targets.getValue(red)) { interrupt(gate) })
+            assertEquals(1, stops)
+        }
+    }
+
+    @Test fun aSynchronousNestedOpenReplacesTheOlderAdmission() = with(Model()) {
+        ready()
+        grant(red)
+        assertFalse(gate.open(red, WatchEntry.HOME, targets.getValue(red)) {
+            assertTrue(open(entry = WatchEntry.EPISODE))
+        })
+        assertEquals(1, opens)
+        assertEquals(0, stops)
+        gate.invalidate(red)
+        assertEquals(1, stops)
+    }
+
+    @Test fun actionFailureStopsViewingAndDoesNotRepeatAnAlreadyCompletedStop() {
+        for (alreadyStopped in listOf(false, true)) with(Model()) {
+            ready()
+            grant(red)
+            val failure = IllegalStateException("viewer failure")
+            val actual = runCatching {
+                gate.open(red, WatchEntry.HOME, targets.getValue(red)) {
+                    if (alreadyStopped) gate.invalidate(red)
+                    throw failure
+                }
+            }.exceptionOrNull()
+            assertSame(failure, actual)
+            assertEquals(1, stops)
+        }
+    }
 }

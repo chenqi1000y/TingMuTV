@@ -23,7 +23,8 @@ internal enum class WatchEntry { HOME, HISTORY, EPISODE, PAGE_RESTORE, PLAY_KEY,
 
 /** Single UI-thread coordinator for **every** future viewer entry or navigation, including
  * redirects. The viewer must synchronously open only the URI supplied to its action, without
- * caching a permit. Deliver lifecycle, disconnect, expiry and revocation notifications on the
+ * caching a permit. An invalidation during the action stops the viewer and makes open return
+ * false; the action must not reattach a stopped viewer. Deliver lifecycle, disconnect, expiry and revocation notifications on the
  * same thread. stopViewing must synchronously stop audio, release/detach the viewer and not
  * navigate to a fallback. Cold start, foreground and network recovery do not restore access. */
 internal class WatchGate(
@@ -36,7 +37,9 @@ internal class WatchGate(
     private var connected = false
     private var pending: ScanAttempt? = null
     private val confirmed = mutableMapOf<PlatformId, ScanAttempt>()
-    private var viewing: PlatformId? = null
+    // Unique per action, so a synchronous callback cannot make an older open report success.
+    private class Viewing(val attempt: ScanAttempt)
+    private var viewing: Viewing? = null
     private var revision = Any()
     private val ready get() = foreground && connected
 
@@ -91,7 +94,7 @@ internal class WatchGate(
     fun invalidate(platform: PlatformId) {
         confirmed.remove(platform)
         if (pending?.platform == platform) pending = null
-        if (selected == platform || viewing == platform) invalidateViewer()
+        if (selected == platform || viewing?.attempt?.platform == platform) invalidateViewer()
     }
 
     fun open(platform: PlatformId, entry: WatchEntry, destination: URI, action: (URI) -> Unit): Boolean {
@@ -109,14 +112,15 @@ internal class WatchGate(
         val allowed = checked { evidence.isAllowedShortDramaPage(attempt, destination) }
         if (revision !== observed || confirmed[platform] !== attempt) return false
         if (!allowed) return denyOpen()
-        viewing = platform
+        val admitted = Viewing(attempt)
+        viewing = admitted
         try {
             action(destination)
         } catch (e: Exception) {
             invalidateViewer()
             throw e
         }
-        return true
+        return revision === observed && viewing === admitted && confirmed[platform] === attempt
     }
 
     private fun reset() {
