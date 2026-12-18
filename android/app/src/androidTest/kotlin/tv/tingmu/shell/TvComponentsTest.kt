@@ -14,7 +14,8 @@ import org.junit.Test
 
 /** Device test source. Do not count as passed unless run on a device. */
 class TvComponentsTest {
-    @get:Rule val screen = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 0) val clean = CleanCardPreference()
+    @get:Rule(order = 1) val screen = createAndroidComposeRule<MainActivity>()
     private fun key(code: Int) {
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(code)
         screen.waitForIdle()

@@ -11,7 +11,8 @@ import org.junit.Rule
 import org.junit.Test
 
 class TvEntryTest {
-    @get:Rule val screen = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 0) val clean = CleanCardPreference()
+    @get:Rule(order = 1) val screen = createAndroidComposeRule<MainActivity>()
 
     @Test fun actualTvEntryStartsLockedAndDpadSelectsOnlyTheOtherPlatform() {
         screen.onNodeWithText("厅幕 TV  /  离线演示").assertIsDisplayed()
