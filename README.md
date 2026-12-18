@@ -15,3 +15,5 @@
 开发 BOT 先读 [AGENTS.md](AGENTS.md) 和 [任务依赖](docs/plan.md)，再到 [Issues](https://github.com/chenqi1000y/TingMuTV/issues) 认领。[里程碑](https://github.com/chenqi1000y/TingMuTV/milestones)
 
 参考 [红果短剧 TV](https://github.com/aston314/hongguo-tv-releases) 的扫码登录体验，特别关注[二维码轮换](https://github.com/aston314/hongguo-tv-releases/issues/232)和[客户端无法识别](https://github.com/aston314/hongguo-tv-releases/issues/316)。不同系统和网页环境需分别验证。
+
+[远程更新与后台接口约定](docs/update.md) · [T14 开发任务](https://github.com/chenqi1000y/TingMuTV/issues/14)
