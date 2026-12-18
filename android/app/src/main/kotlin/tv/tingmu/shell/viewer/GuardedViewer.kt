@@ -27,6 +27,8 @@ internal class GuardedViewer(
         private set
     private val thread = Thread.currentThread()
     private var active: Surface? = null
+    private var routing = false
+    private var tearingDown = false
     private val gate = if (evidence == null) WatchGate(initialPlatform, ::closeSurface)
         else WatchGate(initialPlatform, ::closeSurface, evidence)
 
@@ -85,180 +87,239 @@ internal class GuardedViewer(
         closeSurface()
     }
 
-    fun showLogin(exactPage: URI): SurfaceId? {
+    // Native ports and policy callbacks may synchronously invalidate lifecycle state, but may
+    // not start another routed action before this action/release has returned.
+    private inline fun <T> route(rejected: T, action: () -> T): T {
         checkThread()
-        closeSurface()
+        if (routing || tearingDown) return rejected
+        routing = true
+        try { return action() } finally { routing = false }
+    }
+
+    fun showLogin(exactPage: URI): SurfaceId? = route(null) {
+        val previous = active
+        if (previous != null && !closeOwned(previous)) return@route null
         val platform = selected
-        if (!isAllowed(platform, PageKind.LOGIN_ONLY, exactPage)) return null
-        val attempt = gate.beginScan() ?: return null
+        if (!isAllowed(platform, PageKind.LOGIN_ONLY, exactPage)) return@route null
+        val attempt = gate.beginScan() ?: return@route null
         val surface = create(platform, PageKind.LOGIN_ONLY, exactPage, attempt)
         if (surface == null) gate.cancelScan(attempt)
-        return surface?.id
+        surface?.id
     }
 
     /** Trusted official adapter callback; QR display, tap, page load and demo never call it. */
-    fun confirmOfficialLogin(id: SurfaceId): Boolean {
-        checkThread()
-        val surface = active?.takeIf { it.id === id } ?: return false
-        val attempt = surface.attempt ?: return false
+    fun confirmOfficialLogin(id: SurfaceId): Boolean = route(false) {
+        val surface = active?.takeIf { it.id === id } ?: return@route false
+        val attempt = surface.attempt ?: return@route false
+        val observed = revision
         if (!isAllowed(surface.platform, surface.kind, surface.page)) {
-            if (active === surface) closeSurface()
-            return false
+            closeOwned(surface)
+            return@route false
         }
-        if (active !== surface) return false
+        if (!owns(surface, observed)) return@route false
         val confirmed = gate.completeScan(attempt)
-        if (active !== surface) return false
-        closeSurface()
+        if (!owns(surface, observed)) return@route false
+        val closed = closeOwned(surface)
         if (cleanupFailed) gate.invalidate(surface.platform)
-        return confirmed && ready
+        confirmed && closed
     }
 
     /** No browser view is created before fresh WatchGate evidence and isolation authorization. */
-    fun openWatch(entry: WatchEntry, exactPage: URI): SurfaceId? {
-        checkThread()
-        if (entry == WatchEntry.EXTERNAL_LINK) return null
+    fun openWatch(entry: WatchEntry, exactPage: URI): SurfaceId? = route(null) {
+        if (entry == WatchEntry.EXTERNAL_LINK) return@route null
         val platform = selected
-        if (!isAllowed(platform, PageKind.WATCH, exactPage)) { closeSurface(); return null }
-        if (active?.kind == PageKind.LOGIN_ONLY) closeSurface()
-        if (!ready) return null
+        val previous = active
+        if (!isAllowed(platform, PageKind.WATCH, exactPage)) {
+            previous?.let(::closeOwned)
+            return@route null
+        }
+        if (previous?.kind == PageKind.LOGIN_ONLY && !closeOwned(previous)) return@route null
+        if (!ready) return@route null
+        val observed = revision
         var opened: Surface? = null
         val accepted = gate.open(platform, entry, exactPage) { allowed ->
+            if (revision !== observed || !ready || selected != platform) return@open
             val now = active
             opened = if (now?.kind == PageKind.WATCH && now.platform == platform) {
                 now.takeIf { loadWatchPage(it, allowed) }
             } else create(platform, PageKind.WATCH, allowed)
         }
-        return opened?.takeIf { accepted && ready && active === it }?.id
+        opened?.takeIf { accepted && owns(it, observed) }?.id
     }
 
     /** Trusted interception: cancel browser-driven main-frame loads first, then call this.
      * Unverified destinations are not loaded; no fallback to an external browser/intent.
      */
-    fun redirected(id: SurfaceId, exactPage: URI): Boolean {
-        checkThread()
-        val surface = active?.takeIf { it.id === id } ?: return false
-        if (!isAllowed(surface.platform, surface.kind, exactPage)) { closeSurface(); return false }
-        return when (surface.kind) {
-            PageKind.LOGIN_ONLY -> operate(surface) {
+    fun redirected(id: SurfaceId, exactPage: URI): Boolean = route(false) {
+        val surface = active?.takeIf { it.id === id } ?: return@route false
+        if (!isAllowed(surface.platform, surface.kind, exactPage)) {
+            closeOwned(surface)
+            return@route false
+        }
+        when (surface.kind) {
+            PageKind.LOGIN_ONLY -> operate(surface) { operation ->
                 // Permit a previously verified rotation route only inside the login surface.
-                if (surface.page != exactPage) surface.handle.loadExact(exactPage)
+                if (surface.page != exactPage && !operation.call { surface.handle.loadExact(exactPage) })
+                    return@operate
                 surface.page = exactPage
             }
             PageKind.WATCH -> guarded(surface, WatchEntry.EPISODE, exactPage) { loadWatchPage(surface, it) }
         }
     }
 
-    fun enterFullscreen(id: SurfaceId): Boolean {
-        checkThread()
-        val surface = active?.takeIf { it.id === id && it.kind == PageKind.WATCH } ?: return false
-        return guarded(surface, WatchEntry.PLAY_KEY, surface.page) {
-            operate(surface) {
-                if (!surface.fullscreen) surface.handle.enterFullscreen()
+    fun enterFullscreen(id: SurfaceId): Boolean = route(false) {
+        val surface = active?.takeIf { it.id === id && it.kind == PageKind.WATCH } ?: return@route false
+        guarded(surface, WatchEntry.PLAY_KEY, surface.page) {
+            operate(surface) { operation ->
+                if (!surface.fullscreen && !operation.call { surface.handle.enterFullscreen() }) return@operate
                 surface.fullscreen = true
             }
         }
     }
 
     /** Only the finite remote-key vocabulary is exposed; no raw keycodes, input text or scripts. */
-    fun remote(id: SurfaceId, key: RemoteKey): Boolean {
-        checkThread()
-        if (key == RemoteKey.BACK) return back(id) != BackResult.IGNORED
-        val surface = active?.takeIf { it.id === id } ?: return false
+    fun remote(id: SurfaceId, key: RemoteKey): Boolean = route(false) {
+        if (key == RemoteKey.BACK) return@route doBack(id) != BackResult.IGNORED
+        val surface = active?.takeIf { it.id === id } ?: return@route false
         if (surface.kind == PageKind.LOGIN_ONLY) {
-            if (key == RemoteKey.PLAY) return false
-            if (!isAllowed(surface.platform, surface.kind, surface.page)) { closeSurface(); return false }
-            return operate(surface) { surface.handle.sendKey(key) }
+            if (key == RemoteKey.PLAY) return@route false
+            if (!isAllowed(surface.platform, surface.kind, surface.page)) {
+                closeOwned(surface)
+                return@route false
+            }
+            return@route operate(surface) { it.call { surface.handle.sendKey(key) } }
         }
-        return guarded(surface, WatchEntry.PLAY_KEY, surface.page) {
-            operate(surface) { surface.handle.sendKey(key) }
+        guarded(surface, WatchEntry.PLAY_KEY, surface.page) {
+            operate(surface) { it.call { surface.handle.sendKey(key) } }
         }
     }
 
-    fun back(id: SurfaceId): BackResult {
-        checkThread()
+    fun back(id: SurfaceId): BackResult = route(BackResult.IGNORED) { doBack(id) }
+
+    private fun doBack(id: SurfaceId): BackResult {
         val surface = active?.takeIf { it.id === id } ?: return BackResult.IGNORED
         if (surface.kind == PageKind.WATCH) {
             var dismissed = false
             val checked = guarded(surface, WatchEntry.PAGE_RESTORE, surface.page) {
-                operate(surface) { dismissed = surface.handle.dismissOverlay() }
+                operate(surface) { it.call { dismissed = surface.handle.dismissOverlay() } }
             }
             if (!checked) return BackResult.PLATFORM_CARD
             if (dismissed) return BackResult.OVERLAY
         }
         if (surface.fullscreen) {
             val finished = guarded(surface, WatchEntry.PAGE_RESTORE, surface.page) {
-                operate(surface) {
-                    surface.handle.exitFullscreenAndStopMedia()
-                    surface.fullscreen = false
+                operate(surface) { operation ->
+                    if (operation.call { surface.handle.exitFullscreenAndStopMedia() }) surface.fullscreen = false
                 }
             }
             if (finished) return BackResult.FULLSCREEN
         } else if (surface.kind == PageKind.WATCH && surface.history.isNotEmpty()) {
             val previous = surface.history.last()
             val restored = guarded(surface, WatchEntry.HISTORY, previous) { allowed ->
-                operate(surface) {
-                    surface.handle.stopMedia()
-                    surface.handle.loadExact(allowed)
+                operate(surface) { operation ->
+                    if (!operation.call { surface.handle.stopMedia() }) return@operate
+                    if (!operation.call { surface.handle.loadExact(allowed) }) return@operate
                     surface.page = allowed
                     surface.history.removeLast()
                 }
             }
             if (restored) return BackResult.PREVIOUS_PAGE
         }
-        closeSurface()
+        closeOwned(surface)
         return BackResult.PLATFORM_CARD
     }
 
     private fun guarded(surface: Surface, entry: WatchEntry, page: URI, work: (URI) -> Boolean): Boolean {
-        if (!isAllowed(surface.platform, PageKind.WATCH, page)) { closeSurface(); return false }
-        if (active !== surface) return false
+        val observed = revision
+        if (!isAllowed(surface.platform, PageKind.WATCH, page)) { closeOwned(surface); return false }
+        if (!owns(surface, observed)) return false
         var done = false
         val accepted = gate.open(surface.platform, entry, page) { allowed ->
-            if (active === surface) done = work(allowed)
+            if (owns(surface, observed)) done = work(allowed)
         }
-        return accepted && done && ready && active === surface
+        return accepted && done && owns(surface, observed)
     }
 
-    private fun loadWatchPage(surface: Surface, allowed: URI): Boolean = operate(surface) {
+    private fun loadWatchPage(surface: Surface, allowed: URI): Boolean = operate(surface) { operation ->
         if (surface.page == allowed) return@operate
         if (surface.fullscreen) {
-            surface.handle.exitFullscreenAndStopMedia()
+            if (!operation.call { surface.handle.exitFullscreenAndStopMedia() }) return@operate
             surface.fullscreen = false
-        } else surface.handle.stopMedia()
-        surface.handle.loadExact(allowed)
+        } else if (!operation.call { surface.handle.stopMedia() }) return@operate
+        if (!operation.call { surface.handle.loadExact(allowed) }) return@operate
         if (surface.history.size == 8) surface.history.removeFirst()
         surface.history.addLast(surface.page)
         surface.page = allowed
     }
 
     private fun create(platform: PlatformId, kind: PageKind, page: URI, attempt: ScanAttempt? = null): Surface? {
-        if (!ready || selected != platform || active != null) return null
+        if (!ready || selected != platform || active != null || tearingDown) return null
         val observed = revision
         val id = SurfaceId()
+        // The outer route still owns the prepare phase, even before a handle is available.
         val handle = try { factory.prepare(platform, kind, id) }
             catch (_: Exception) { cleanupFailed = true; null } ?: return null
-        if (revision !== observed || active != null || !ready) { release(handle); return null }
+        if (revision !== observed || active != null || !ready || selected != platform) {
+            release(handle)
+            return null
+        }
         val surface = Surface(id, platform, kind, handle, attempt, page)
         active = surface
-        return surface.takeIf { operate(it) { handle.loadExact(page) } }
+        return surface.takeIf { operate(it) { call -> call.call { handle.loadExact(page) } } }
     }
 
-    private inline fun operate(surface: Surface, work: () -> Unit): Boolean {
-        if (active !== surface || !ready) return false
-        try { work() } catch (_: Exception) { closeSurface(); return false }
-        return active === surface && ready
+    private fun owns(surface: Surface, observed: Any) =
+        active === surface && revision === observed && selected == surface.platform && ready
+
+    private inner class Operation(private val surface: Surface, private val observed: Any) {
+        fun valid() = owns(surface, observed)
+
+        // A synchronous lifecycle or revocation callback can destroy this surface during a
+        // native call. Never touch its handle or update its history after such a callback.
+        inline fun call(native: () -> Unit): Boolean {
+            if (!valid()) return false
+            native()
+            return valid()
+        }
+    }
+
+    private inline fun operate(surface: Surface, work: (Operation) -> Unit): Boolean {
+        val operation = Operation(surface, revision)
+        if (!operation.valid()) return false
+        try { work(operation) } catch (_: Exception) {
+            closeOwned(surface)
+            return false
+        }
+        return operation.valid()
     }
 
     private fun closeSurface() {
-        val closing = active ?: return
-        active = null  // Invalidate old callbacks before invoking native cleanup.
+        active?.let(::closeOwned)
+    }
+
+    private fun closeOwned(closing: Surface): Boolean {
+        if (active !== closing) return false
+        active = null // Invalidate old callbacks before invoking native cleanup.
+        val closingRevision = Any()
+        revision = closingRevision
         closing.attempt?.let(gate::cancelScan)
         release(closing.handle)
+        return revision === closingRevision && ready
     }
 
     private fun release(handle: IsolatedViewer) {
-        try { handle.stopMedia() } catch (_: Exception) { cleanupFailed = true }
-        try { handle.detachAndDestroy() } catch (_: Exception) { cleanupFailed = true }
+        tearingDown = true
+        var stopped = false
+        var destroyed = false
+        try {
+            try { handle.stopMedia(); stopped = true } catch (_: Exception) { /* fail closed */ }
+            finally {
+                try { handle.detachAndDestroy(); destroyed = true } catch (_: Exception) { /* fail closed */ }
+            }
+        } finally {
+            if (!stopped || !destroyed) cleanupFailed = true
+            tearingDown = false
+        }
     }
 
     private fun isAllowed(platform: PlatformId, kind: PageKind, page: URI): Boolean {

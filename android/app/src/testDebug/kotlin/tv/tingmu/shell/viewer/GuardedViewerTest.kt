@@ -164,19 +164,132 @@ class GuardedViewerTest {
         assertTrue(h.host.confirmOfficialLogin(current))
     }
 
+    @Test fun factoryCannotSynchronouslyCreateAnotherSurface() {
+        val h = Harness()
+        h.beforePrepare = { assertNull(h.host.showLogin(leftLogin)) }
+        assertNotNull(h.host.showLogin(leftLogin))
+        assertEquals(1, h.prepareCalls)
+        assertEquals(listOf(leftLogin), h.surfaces.single().loads)
+        assertFalse(h.surfaces.single().destroyed)
+    }
+
+    @Test fun callbacksCannotCreateDuringReleaseEvenIfCleanupFails() {
+        val h = Harness()
+        val id = h.host.showLogin(leftLogin)!!
+        val old = h.surfaces.single()
+        old.onStop = { assertNull(h.host.showLogin(leftLogin)) }
+        old.onDestroy = { assertNull(h.host.showLogin(leftLogin)) }
+        old.failStop = true
+        assertEquals(BackResult.PLATFORM_CARD, h.host.back(id))
+        assertEquals(1, h.prepareCalls)
+        assertTrue(old.destroyed)
+        assertTrue(h.host.cleanupFailed)
+        assertNull(h.host.showLogin(leftLogin))
+    }
+
+    @Test fun synchronousConnectionChangeDuringStopDoesNotLoadOldWatchHandle() {
+        val h = Harness()
+        val id = h.authorize()
+        val old = h.surfaces.last()
+        old.onStop = { h.host.connected(false); h.host.connected(true) }
+        assertFalse(h.host.redirected(id, leftEpisode))
+        assertTrue(old.destroyed)
+        assertEquals(listOf(leftShow), old.loadCalls)
+        assertNotNull(h.host.showLogin(leftLogin))
+        assertFalse(h.surfaces.last().destroyed)
+    }
+
+    @Test fun synchronousForegroundChangeDuringHistoryStopDoesNotReloadOldHandle() {
+        val h = Harness()
+        val id = h.authorize()
+        val old = h.surfaces.last()
+        assertTrue(h.host.redirected(id, leftEpisode))
+        old.onStop = { h.host.foreground(false); h.host.foreground(true) }
+        assertEquals(BackResult.PLATFORM_CARD, h.host.back(id))
+        assertTrue(old.destroyed)
+        assertEquals(listOf(leftShow, leftEpisode), old.loadCalls)
+    }
+
+    @Test fun fullscreenExitThatRevokesAuthorizationDoesNotLoadOldHandle() {
+        val h = Harness()
+        val id = h.authorize()
+        val old = h.surfaces.last()
+        assertTrue(h.host.enterFullscreen(id))
+        old.onExitFullscreen = { h.host.invalidate(left) }
+        assertFalse(h.host.redirected(id, leftEpisode))
+        assertTrue(old.destroyed)
+        assertEquals(listOf(leftShow), old.loadCalls)
+    }
+
+    @Test fun replacementDoesNotContinueAfterSynchronousLifecycleChangeDuringRelease() {
+        val h = Harness()
+        val previous = h.host.showLogin(leftLogin)!!
+        val old = h.surfaces.single()
+        old.onDestroy = { h.host.foreground(false); h.host.foreground(true) }
+        assertNull(h.host.showLogin(leftLogin))
+        assertEquals(1, h.prepareCalls)
+        assertFalse(h.host.remote(previous, RemoteKey.CONFIRM))
+        assertNotNull(h.host.showLogin(leftLogin))
+    }
+
+    @Test fun invalidatedPreparationReleasesItsOwnHandleWithoutAnEarlyReplacement() {
+        val h = Harness()
+        h.beforePrepare = {
+            h.host.connected(false); h.host.connected(true)
+            assertNull(h.host.showLogin(leftLogin))
+        }
+        assertNull(h.host.showLogin(leftLogin))
+        val old = h.surfaces.single()
+        assertTrue(old.destroyed)
+        assertTrue(old.loadCalls.isEmpty())
+        assertNotNull(h.host.showLogin(leftLogin))
+        assertFalse(h.surfaces.last().destroyed)
+    }
+
+    @Test fun revocationDuringConfirmedLoginCleanupNeverReportsSuccess() {
+        val h = Harness()
+        val id = h.host.showLogin(leftLogin)!!
+        val old = h.surfaces.single()
+        h.officialSession = true
+        old.onStop = { h.host.invalidate(left) }
+        assertFalse(h.host.confirmOfficialLogin(id))
+        assertTrue(old.destroyed)
+        assertNull(h.host.openWatch(WatchEntry.HOME, leftShow))
+    }
+
+    @Test fun lifecycleDrivenReleaseWithoutAnOuterRouteCannotAttachEarly() {
+        val h = Harness()
+        h.authorize()
+        val old = h.surfaces.last()
+        val prepares = h.prepareCalls
+        old.onDestroy = {
+            h.host.foreground(true)
+            assertNull(h.host.showLogin(leftLogin))
+            assertFalse(old.destroyed)
+        }
+        h.host.foreground(false)
+        assertTrue(old.destroyed)
+        assertEquals(prepares, h.prepareCalls)
+        assertNotNull(h.host.showLogin(leftLogin))
+    }
+
     private class FakeSurface(private val events: MutableList<String>) : IsolatedViewer {
         val loads = mutableListOf<URI>()
+        val loadCalls = mutableListOf<URI>()
         val keys = mutableListOf<RemoteKey>()
         var overlay = false
         var failStop = false
         var destroyed = false
-        override fun loadExact(page: URI) { check(!destroyed); loads += page }
+        var onStop: (() -> Unit)? = null
+        var onDestroy: (() -> Unit)? = null
+        var onExitFullscreen: (() -> Unit)? = null
+        override fun loadExact(page: URI) { loadCalls += page; check(!destroyed); loads += page }
         override fun sendKey(key: RemoteKey) { check(!destroyed); keys += key }
         override fun dismissOverlay() = overlay.also { overlay = false }
         override fun enterFullscreen() { check(!destroyed); events += "fullscreen" }
-        override fun exitFullscreenAndStopMedia() { check(!destroyed); events += "exit-and-stop" }
-        override fun stopMedia() { events += "stop"; check(!failStop) }
-        override fun detachAndDestroy() { events += "destroy"; destroyed = true }
+        override fun exitFullscreenAndStopMedia() { check(!destroyed); events += "exit-and-stop"; onExitFullscreen?.invoke() }
+        override fun stopMedia() { events += "stop"; val callback = onStop; onStop = null; callback?.invoke(); check(!failStop) }
+        override fun detachAndDestroy() { events += "destroy"; onDestroy?.invoke(); destroyed = true }
     }
 
     private class Harness(verifiedIsolation: Boolean = true) {
@@ -185,12 +298,16 @@ class GuardedViewerTest {
         var deniedPage: URI? = null
         val events = mutableListOf<String>()
         val surfaces = mutableListOf<FakeSurface>()
+        var prepareCalls = 0
+        var beforePrepare: (() -> Unit)? = null
         val host = ready(GuardedViewer(left,
             pages = ViewerPages { p, kind, uri -> when (kind) {
                 PageKind.LOGIN_ONLY -> if (p == left) uri == leftLogin || uri == loginRefresh else uri == rightLogin
                 PageKind.WATCH -> if (p == left) uri == leftShow || uri == leftEpisode else uri == rightShow
             } },
             factory = IsolatedViewerFactory { _, _, _ ->
+                prepareCalls++
+                val callback = beforePrepare; beforePrepare = null; callback?.invoke()
                 check(surfaces.all { it.destroyed }) { "at most one live surface" }
                 if (verifiedIsolation) FakeSurface(events).also { surfaces += it } else null
             },

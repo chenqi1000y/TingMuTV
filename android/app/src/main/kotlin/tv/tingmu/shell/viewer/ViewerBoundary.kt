@@ -24,6 +24,7 @@ internal fun interface ViewerPages {
  * prevent viewing via subframes, requests, inline media or input. If the underlying browser
  * cannot enforce those restrictions, return null. Never return an already loaded surface.
  * If setup fails, clean all partially allocated resources before returning or throwing.
+ * Route requests made synchronously during preparation are rejected; queue browser callbacks.
  *
  * Only use supported, verified mechanisms. This patch has no Android/WebView implementation,
  * registered platform URLs or credentials; no generic WebView is passed off as isolation.
@@ -32,8 +33,10 @@ internal fun interface IsolatedViewerFactory {
     fun prepare(platform: PlatformId, kind: PageKind, id: SurfaceId): IsolatedViewer?
 }
 
-/** Single UI-thread surface. Do not reenter the controller from a synchronous load/close;
- * queue browser callbacks with the supplied SurfaceId. No unguarded back() or external route.
+/** Single UI-thread surface. Queue browser callbacks with the supplied SurfaceId; synchronous
+ * route requests are rejected. Lifecycle/revocation may invalidate and clean up a handle
+ * synchronously, so never use a destroyed handle after such a callback. No unguarded back()
+ * or external route.
  */
 internal interface IsolatedViewer {
     fun loadExact(page: URI)
