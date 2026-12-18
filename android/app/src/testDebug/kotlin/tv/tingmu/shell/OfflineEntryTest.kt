@@ -16,6 +16,18 @@ class OfflineEntryTest {
     }
     private fun open() = OfflineEntry(remembered?.id, prefs, { remembered = it }, {}).apply { active() }
 
+    @Test fun updateOnlyOpensFromSettingsAndReturnsToItsButtonWithoutUnlocking() {
+        val e = open()
+        e.appUpdate()
+        assertEquals(HomePage.Cards, e.snapshot().nav.page)
+        e.menu(); e.appUpdate()
+        assertEquals(HomePage.AppUpdate, e.snapshot().nav.page)
+        e.back()
+        assertEquals(HomePage.Settings, e.snapshot().nav.page)
+        assertEquals(MenuFocus.UPDATE, e.snapshot().nav.menuFocus)
+        assertFalse(e.snapshot().nav.shell.canOpenContent)
+    }
+
     @Test fun platformPreferencesComeFromActualSettingsAndSurviveReconstruction() {
         val e = open()
         e.setAds(a, false)

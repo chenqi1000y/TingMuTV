@@ -19,6 +19,8 @@ import tv.tingmu.shell.settings.AndroidAdPreferences
 import tv.tingmu.shell.settings.ExitPhase
 import tv.tingmu.shell.settings.TvPlatformSettings
 import tv.tingmu.shell.ui.*
+import tv.tingmu.shell.update.TvUpdateSettings
+import tv.tingmu.shell.update.UpdateCoordinator
 
 class MainActivity : ComponentActivity() {
     private lateinit var entry: OfflineEntry
@@ -54,7 +56,12 @@ class MainActivity : ComponentActivity() {
                             "厅幕 TV  /  离线演示", clock, { TileCopy("已锁定", "扫码进入") },
                             { state.platforms.getValue(it).adNotice }, entry::focus, entry::choose, entry::menu)
                     }
-                    HomePage.Settings -> SettingsMenu(entry::platformSettings, entry::previewLogin, entry::back)
+                    HomePage.Settings -> SettingsMenu(nav.menuFocus, entry::appUpdate, entry::platformSettings,
+                        entry::previewLogin, entry::back)
+                    HomePage.AppUpdate -> {
+                        val updates = remember { UpdateCoordinator() } // no network, installer or backend
+                        TvUpdateSettings(state = updates.state, onAction = {}, onBack = entry::back)
+                    }
                     HomePage.PlatformSettings -> TvPlatformSettings(
                         { state.platforms.getValue(it) }, entry::setAds, entry::logout, entry::back)
                     HomePage.LoginFromCards, HomePage.LoginFromSettings -> {
@@ -89,19 +96,21 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun SettingsMenu(platformSettings: () -> Unit, preview: () -> Unit, back: () -> Unit) {
-    val returnFocus = remember { FocusRequester() }
+private fun SettingsMenu(initial: MenuFocus, update: () -> Unit, platformSettings: () -> Unit,
+                         preview: () -> Unit, back: () -> Unit) {
+    val focus = remember { MenuFocus.entries.associateWith { FocusRequester() } }
     Stage { u ->
         Column(Modifier.align(Alignment.Center).width(u.d(1600)), verticalArrangement = Arrangement.spacedBy(u.d(28))) {
             Label("设置 · 离线演示", u.d(58), bold = true)
             Label("可分别保存两站的广告开关。未接入官方账号、清理服务或广告规则。", u.d(34), Muted)
             Row(horizontalArrangement = Arrangement.spacedBy(u.d(24))) {
-                Choice("平台设置", u, onClick = platformSettings)
-                Choice("查看登录面板", u, onClick = preview)
-                Choice("返回", u, Modifier.focusRequester(returnFocus), back)
+                Choice("应用更新", u, Modifier.focusRequester(focus.getValue(MenuFocus.UPDATE)), update)
+                Choice("平台设置", u, Modifier.focusRequester(focus.getValue(MenuFocus.PLATFORMS)), platformSettings)
+                Choice("查看登录面板", u, Modifier.focusRequester(focus.getValue(MenuFocus.PREVIEW)), preview)
+                Choice("返回", u, Modifier.focusRequester(focus.getValue(MenuFocus.BACK)), back)
             }
         }
-        LaunchedEffect(Unit) { returnFocus.requestFocus() }
+        LaunchedEffect(initial) { focus.getValue(initial).requestFocus() }
     }
 }
 

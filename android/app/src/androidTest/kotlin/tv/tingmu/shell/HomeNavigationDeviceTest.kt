@@ -33,6 +33,18 @@ class HomeNavigationDeviceTest {
         screen.waitForIdle()
     }
 
+    @Test fun updatesShowsUnconfiguredAndBackRestoresItsButton() {
+        key(KeyEvent.KEYCODE_DPAD_UP)
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        repeat(3) { key(KeyEvent.KEYCODE_DPAD_LEFT) }
+        screen.onNodeWithText("应用更新").assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        screen.onNodeWithText("更新服务尚未配置").assertIsDisplayed()
+        screen.onNodeWithText("返回设置").assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        screen.onNodeWithText("应用更新").assertIsFocused()
+    }
+
     @Test fun platformSettingsIsReachableByDpadAndReturnsToTheSelectedCard() {
         key(KeyEvent.KEYCODE_DPAD_RIGHT)
         key(KeyEvent.KEYCODE_DPAD_UP)

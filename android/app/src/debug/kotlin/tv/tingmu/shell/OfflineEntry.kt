@@ -42,6 +42,7 @@ internal class OfflineEntry(
     fun focus(id: PlatformId) = move(nav.focus(id))
     fun choose(id: PlatformId) = move(nav.choose(id))
     fun menu() = move(nav.settings())
+    fun appUpdate() = move(nav.appUpdate())
     fun platformSettings() = move(nav.platformSettings())
     fun previewLogin() = move(nav.previewLogin())
     fun back() = move(nav.back())
