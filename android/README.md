@@ -1,12 +1,16 @@
-# T04 · Android TV 离线演示
+# 厅幕 TV · Android TV 离线演示
 
-这是 [#4](https://github.com/chenqi1000y/TingMuTV/issues/4) 的工程入口，不是可观看短剧的应用。唯一变体是 debug，包名 `tv.tingmu.offlinedemo`，无 release 产物。正式扫码、网页、播放、广告与更新均未接入。双卡的正式视觉和导航留给 T05/T06。
+这是从 [T04](https://github.com/chenqi1000y/TingMuTV/issues/4) 发展出的源码集成候选，不是可观看短剧的应用。唯一启用的应用变体是 debug，包名 `tv.tingmu.offlinedemo`，release 已禁用。以下是源码行为，不代表 APK 已生成或已通过电视验收。
 
-- `app/src/main`：仅两个稳定 ID（`hongguo`、`douyin`）与 TV 设备声明。
-- `app/src/debug`：Compose for TV 演示界面与纯 Kotlin 状态机，冷启动双锁定。每一次模拟操作产生绑定平台且不复用的内存令牌；返回或切换取消等待。重复、跨站、过时的完成信号无效。离开前台（`onPause`）清空两站状态，进程重建不恢复状态。
-- 「演示完成」仅表示本机两秒计时结束，不是官方登录成功。任何状态都禁止打开观看内容。debug Manifest 显式移除 INTERNET；未引入播放器、WebView、二维码或会话存储。
+- 启动器进入标明「离线演示」的双卡首页。只有红果、抖音两个内容入口，冷启动时均锁定。应用只记忆固定平台 ID；从页面返回恢复原卡，离开前台清除临时状态，不恢复登录。
+- 扫码页只展示未接官方网页的占位内容。「刷新」仅触发两秒本地反馈，不是官方登录。返回、换站或离开前台使旧反馈失效。首页和设置通过同一个默认锁定的观看守卫管理状态；未注册官方适配器，没有可打开的播放页面或外部观看入口。
+- 「设置 → 平台设置」按平台保存两个广告开关；开启只表示偏好已开启，没有已验证规则，不会宣称或执行实际拦截。没有官方退出或独立站点数据存储适配器，退出显示未确认并保持本站锁定，不声称清除了账号数据，也不改变另一站设置。
+- 「设置 → 应用更新」显示「更新服务尚未配置」。离线构建不检查后台、不下载、不调用系统安装。返回上层设置恢复到原按钮。
+- debug 清单显式移除 INTERNET；未启用真实扫码、WebView、播放、会话或站点配置存储，也不保存账号或凭据。
 
 ## 构建与测试
+
+按 [Dot 开发与交付手册](../docs/dot.md) 先完成可做的代码和源码级验证，再从干净且已审计的候选提交构建、验签和安装。缺 APK 不阻塞已满足依赖的源码开发，也不能用源码验证代替截图、安装、平台授权或电视验收。
 
 使用已有授权的免费 Android SDK（平台 35、Build Tools 34.0.0）、JDK 17 和 Gradle 8.9。版本依据：[AGP 8.7 兼容表](https://developer.android.com/build/releases/agp-8-7-0-release-notes)、[Compose/Kotlin 对照表](https://developer.android.com/jetpack/androidx/releases/compose-kotlin)。设置 `ANDROID_HOME` 指向 SDK：
 
@@ -32,12 +36,15 @@ java -cp "$OUT/model.jar:$JUNIT_JAR:$HAMCREST_JAR" org.junit.runner.JUnitCore tv
 
 ## 电视复测步骤（待实测）
 
-1. 从系统 TV 启动器开「厅幕 TV · 演示」；默认红果，左右两站均为「已锁定」。
-2. 在红果按确认，等待两秒前按返回；旧回调不得改变锁定状态。再试一次，在等待中按右切到抖音；两站均锁定。
-3. 抖音确认后停留两秒；仅抖音变为「演示完成 · 仍锁定」，全程无内容首帧和声音。
-4. 切后台再回，或强停后冷启，两站都应锁定。记录设备型号、系统、按键、焦点前后截图和最终合并清单，再决定是否验收。不能用这组步骤证明正式扫码或播放可用。
+1. 从系统 TV 启动器打开「厅幕 TV · 演示」。清除测试偏好后默认聚焦红果，左右两站均为「已锁定」。右移到抖音，上到设置，再下移应回到抖音原卡。
+2. 确认进入任一站扫码占位页，选「刷新」后在两秒内按返回。应回到原卡；改选另一站或切后台再回后，旧回调不应改变状态。停留让反馈走完也不得解锁，全程无内容首帧或声音。
+3. 从右卡进入「设置 → 平台设置」，关掉抖音广告开关，确认红果开关未变化。检查未配置规则不会显示拦截成功；按「退出登录」应看到未确认且仍锁定。返回应先聚焦设置页的「平台设置」，再回原卡；重启后仅保留上次卡片和开关偏好。
+4. 进入「设置 → 应用更新」，应只显示「更新服务尚未配置」和「返回设置」。使用返回按钮或遥控器返回键均应回到设置的「应用更新」按钮，不弹出安装确认。
+5. 仪器测试源码见 `HomeNavigationDeviceTest.kt`、`TvComponentsTest.kt` 和 `TvEntryTest.kt`。只有在设备上执行后才能登记结果。记录型号、系统、分辨率、按键、焦点截图及实际 APK 检查项。这套离线步骤不能证明正式扫码、播放、过滤或远程更新可用。
 
-## 本次开发日志 · 2026-12-19（UTC+8）
+## 历史记录：T04 原始任务（2026-12-19，UTC+8）
+
+下面的结果只对应 T04 初始工程，不可作为本集成候选的测试或验收证据。
 
 |检查|实测结果|
 |---|---|
@@ -47,4 +54,4 @@ java -cp "$OUT/model.jar:$JUNIT_JAR:$HAMCREST_JAR" org.junit.runner.JUnitCore tv
 |依赖合并后的 debug 清单|实际单跑 `:app:processDebugMainManifest`：`BUILD SUCCESSFUL in 19s`，3 个任务执行。解析生成的 XML：没有 INTERNET；唯一 uses-permission 是包内签名级 DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION。AndroidX 的初始化 provider 和 ProfileInstallReceiver 也存在。移除 INTERNET 的指令产生“依赖未声明它”的预期警告。此结果不是已打包 APK 的检查。|
 |内部检查修订|前台退出时的重置从 onStop 提前到 onPause；debug 清单显式移除 INTERNET，避免仅凭源码未主动请求就假定依赖合并后仍无网络权限。|
 |Android 构建|已尝试 Gradle 8.9 的 `:app:testDebugUnitTest :app:assembleDebug`。首轮 AGP 8.7.3 插件解析失败。改用云端配置的代理、可写的用户缓存后，官方 Google Maven/Maven Central 依赖解析及工程配置已过；最终任务依赖检查报 `SDK location not found`（`BUILD FAILED in 13s`）。云端无已配置的 Android SDK，未代为接受新许可。|
-|遗留/回退|未验证整包编译、安装、APK 内权限、TV 按键/截图或真机；未签发 APK。需在有依赖与已授权 SDK 的 Dot 云端复跑上面三条命令。保持草稿，不能据此放行 T04 后继。回退此任务的独立提交即可移除整个离线工程。|
+|遗留/回退|未验证整包编译、安装、APK 内权限、TV 按键/截图或真机；未签发 APK。需在有依赖与已授权 SDK 的 Dot 云端复跑上面三条命令。保持草稿。当前先做符合依赖的后继源码；整包和设备缺口仍阻塞相应的验收和发布。回退此任务的独立提交即可移除整个离线工程。|
