@@ -15,26 +15,30 @@ import androidx.tv.material3.Text
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.delay
+import tv.tingmu.shell.settings.AndroidAdPreferences
+import tv.tingmu.shell.settings.ExitPhase
+import tv.tingmu.shell.settings.TvPlatformSettings
 import tv.tingmu.shell.ui.*
 
 class MainActivity : ComponentActivity() {
-    private var nav by mutableStateOf(HomeNavigation.open())
+    private lateinit var entry: OfflineEntry
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("home", MODE_PRIVATE)
-        nav = HomeNavigation.open(prefs.all["last_card"] as? String)
-        fun update(next: HomeNavigation) {
-            if (next.platform != nav.platform) prefs.edit().putString("last_card", next.platform.id).apply()
-            nav = next
-        }
+        var frame by mutableStateOf<OfflineFrame?>(null)
+        entry = OfflineEntry(prefs.all["last_card"] as? String, AndroidAdPreferences(this),
+            { prefs.edit().putString("last_card", it.id).apply() }, { frame = entry.snapshot() })
+        frame = entry.snapshot()
         setContent {
-            BackHandler { update(nav.back()) }
+            val state = frame ?: return@setContent
+            val nav = state.nav
+            BackHandler(onBack = entry::back)
             val pending = (nav.shell.status(nav.platform) as? DemoStatus.Pending)?.attempt
             LaunchedEffect(pending) {
                 if (pending == null) return@LaunchedEffect
                 delay(2000) // Local retry feedback, never an authentication result.
-                update(nav.complete(pending))
+                entry.finishRetry(pending)
             }
             MaterialTheme {
                 when (nav.page) {
@@ -48,32 +52,56 @@ class MainActivity : ComponentActivity() {
                         }
                         TvHome(nav.platform, "选择平台", "两站均需官方扫码；离线演示不联网、不播放。",
                             "厅幕 TV  /  离线演示", clock, { TileCopy("已锁定", "扫码进入") },
-                            { AdNotice.Unavailable }, { update(nav.focus(it)) },
-                            { update(nav.choose(it)) }, { update(nav.settings()) })
+                            { state.platforms.getValue(it).adNotice }, entry::focus, entry::choose, entry::menu)
                     }
-                    HomePage.Settings -> TvNoticePanel("设置 · 离线演示",
-                        "尚未接入真实账号或广告规则。可预览当前平台的登录面板。",
-                        "查看面板", { update(nav.previewLogin()) }, { update(nav.back()) })
+                    HomePage.Settings -> SettingsMenu(entry::platformSettings, entry::previewLogin, entry::back)
+                    HomePage.PlatformSettings -> TvPlatformSettings(
+                        { state.platforms.getValue(it) }, entry::setAds, entry::logout, entry::back)
                     HomePage.LoginFromCards, HomePage.LoginFromSettings -> {
-                        val instructions = when (nav.shell.status(nav.platform)) {
+                        val exitPhase = state.platforms.getValue(nav.platform).exitPhase
+                        val instructions = if (exitPhase == ExitPhase.FAILED || exitPhase == ExitPhase.IN_PROGRESS)
+                            "此平台的退出或清理尚未确认，仍保持锁定。请返回平台设置查看。"
+                        else when (nav.shell.status(nav.platform)) {
                             DemoStatus.Locked -> "需在官方页面扫码登录。离线演示不显示登录码，不能开始观看。"
                             is DemoStatus.Pending -> "正在模拟重试；未连接官方页面，仍然锁定。"
                             DemoStatus.Simulated -> "离线重试已结束。未取得官方确认，仍然锁定。"
                         }
                         TvLoginFrame(nav.platform, instructions, LoginNotice.Unsupported,
-                            { update(nav.retry()) }, { update(nav.back()) }) {
+                            entry::retry, entry::back) {
                             Text("无官方网页 · 演示占位", color = Muted)
                         }
                     }
-                    HomePage.ExitConfirm -> ExitPrompt(onCancel = { update(nav.back()) }, onExit = { finish() })
+                    HomePage.ExitConfirm -> ExitPrompt(onCancel = entry::back, onExit = { finish() })
                 }
             }
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        entry.active()
+    }
+
     override fun onPause() {
-        nav = nav.background()
+        entry.background()
         super.onPause()
+    }
+}
+
+@Composable
+private fun SettingsMenu(platformSettings: () -> Unit, preview: () -> Unit, back: () -> Unit) {
+    val returnFocus = remember { FocusRequester() }
+    Stage { u ->
+        Column(Modifier.align(Alignment.Center).width(u.d(1600)), verticalArrangement = Arrangement.spacedBy(u.d(28))) {
+            Label("设置 · 离线演示", u.d(58), bold = true)
+            Label("可分别保存两站的广告开关。未接入官方账号、清理服务或广告规则。", u.d(34), Muted)
+            Row(horizontalArrangement = Arrangement.spacedBy(u.d(24))) {
+                Choice("平台设置", u, onClick = platformSettings)
+                Choice("查看登录面板", u, onClick = preview)
+                Choice("返回", u, Modifier.focusRequester(returnFocus), back)
+            }
+        }
+        LaunchedEffect(Unit) { returnFocus.requestFocus() }
     }
 }
 

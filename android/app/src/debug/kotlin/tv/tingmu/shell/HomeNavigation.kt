@@ -1,7 +1,7 @@
 package tv.tingmu.shell
 
 /** Offline navigation only. None of these destinations is a content or media page. */
-internal enum class HomePage { Cards, Settings, LoginFromCards, LoginFromSettings, ExitConfirm }
+internal enum class HomePage { Cards, Settings, PlatformSettings, LoginFromCards, LoginFromSettings, ExitConfirm }
 
 internal class HomeNavigation private constructor(val page: HomePage, val shell: DemoShell) {
     val platform get() = shell.selected
@@ -23,6 +23,9 @@ internal class HomeNavigation private constructor(val page: HomePage, val shell:
     fun settings() = if (page == HomePage.Cards)
         HomeNavigation(HomePage.Settings, shell.leaveForeground()) else this
 
+    fun platformSettings() = if (page == HomePage.Settings)
+        HomeNavigation(HomePage.PlatformSettings, shell) else this
+
     fun previewLogin() = if (page == HomePage.Settings)
         HomeNavigation(HomePage.LoginFromSettings, shell) else this
 
@@ -33,7 +36,7 @@ internal class HomeNavigation private constructor(val page: HomePage, val shell:
 
     fun back() = HomeNavigation(when (page) {
         HomePage.Cards -> HomePage.ExitConfirm
-        HomePage.LoginFromSettings -> HomePage.Settings
+        HomePage.LoginFromSettings, HomePage.PlatformSettings -> HomePage.Settings
         HomePage.Settings, HomePage.LoginFromCards, HomePage.ExitConfirm -> HomePage.Cards
     }, shell.leaveForeground())
 

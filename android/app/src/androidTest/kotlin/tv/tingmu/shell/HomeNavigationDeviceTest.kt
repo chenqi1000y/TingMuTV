@@ -33,6 +33,23 @@ class HomeNavigationDeviceTest {
         screen.waitForIdle()
     }
 
+    @Test fun platformSettingsIsReachableByDpadAndReturnsToTheSelectedCard() {
+        key(KeyEvent.KEYCODE_DPAD_RIGHT)
+        key(KeyEvent.KEYCODE_DPAD_UP)
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        screen.onNodeWithText("返回").assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_LEFT)
+        screen.onNodeWithText("查看登录面板").assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_LEFT)
+        screen.onNodeWithText("平台设置").assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        screen.onNodeWithText("每个平台单独退出和管理广告屏蔽").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_BACK)
+        screen.onNodeWithText("设置 · 离线演示").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_BACK)
+        screen.onNodeWithText("抖音短剧").assertIsFocused()
+    }
+
     @Test fun rightCardLoginReturnsInPlaceAndExitDefaultsToCancel() {
         key(KeyEvent.KEYCODE_DPAD_RIGHT)
         key(KeyEvent.KEYCODE_DPAD_CENTER)
