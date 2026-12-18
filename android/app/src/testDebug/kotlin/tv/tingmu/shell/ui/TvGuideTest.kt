@@ -12,6 +12,12 @@ class TvGuideTest {
             assertTrue(TvGuide.LOGIN_REGION * s >= 420)
         }
     }
+    @Test fun choiceOutlineAndItsGapScaleToBothResolutions() {
+        assertEquals(5f, TvGuide.RING * TvGuide.scale(1920f, 1080f), .01f)
+        assertEquals(10f / 3, TvGuide.RING * TvGuide.scale(1280f, 720f), .01f)
+        assertTrue(TvGuide.RING < TvGuide.CHOICE_INSET)
+        assertTrue(TvGuide.CHOICE_INSET < TvGuide.CHOICE_RADIUS)
+    }
     @Test fun letterboxesAndHandlesNoSpace() {
         assertEquals(.5f, TvGuide.scale(1200f, 540f), 0f)
         assertEquals(.5f, TvGuide.scale(960f, 800f), 0f)

@@ -1,9 +1,14 @@
 package tv.tingmu.shell
 
 import android.view.KeyEvent
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlin.math.abs
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -13,6 +18,33 @@ class TvComponentsTest {
     private fun key(code: Int) {
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(code)
         screen.waitForIdle()
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 26)
+    fun focusedChoicesShowVisibleMintOutline() {
+        key(KeyEvent.KEYCODE_DPAD_UP)
+        assertMintOutline("设置")
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertMintOutline("返回")
+        key(KeyEvent.KEYCODE_DPAD_LEFT)
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertMintOutline("返回")
+        key(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertMintOutline("刷新")
+    }
+
+    private fun assertMintOutline(label: String) {
+        val control = screen.onNode(hasText(label) and hasClickAction()).assertIsFocused()
+        val pixels = control.captureToImage().toPixelMap()
+        val x = pixels.width / 2
+        val mint = Color(0xFF63F5CE)
+        fun near(a: Color, b: Color) =
+            abs(a.red - b.red) < .08f && abs(a.green - b.green) < .08f && abs(a.blue - b.blue) < .08f
+
+        assertTrue("$label: mint top edge", near(pixels[x, 1], mint))
+        assertTrue("$label: separate dark gap below the outline",
+            (2 until pixels.height / 5).any { y -> near(pixels[x, y], Color(0xFF04191E)) })
     }
 
     @Test fun settingsReturnsToRightCardAndTheLoginPreviewNeverShowsACode() {

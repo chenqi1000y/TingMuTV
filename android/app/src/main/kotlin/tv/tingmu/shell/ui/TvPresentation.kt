@@ -14,6 +14,8 @@ object TvGuide {
     const val FOOTER_Y = 964
     const val RADIUS = 32
     const val RING = 5
+    const val CHOICE_RADIUS = 20
+    const val CHOICE_INSET = 8
     const val TRANSITION_MS = 120
     const val LOGIN_REGION = 640
 

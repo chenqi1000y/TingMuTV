@@ -110,13 +110,24 @@ fun TvHome(
 @Composable
 internal fun Choice(label: String, u: Units, modifier: Modifier = Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val fill by animateColorAsState(if (focused) Mint else QuietButton, tween(TvGuide.TRANSITION_MS), label = "button")
-    val shape = RoundedCornerShape(u.d(20))
+    val fill by animateColorAsState(if (focused) Mint else QuietButton,
+        tween(TvGuide.TRANSITION_MS), label = "button")
+    val frame by animateColorAsState(if (focused) Night else QuietButton,
+        tween(TvGuide.TRANSITION_MS), label = "frame")
+    val ring by animateColorAsState(if (focused) Mint else Color.Transparent,
+        tween(TvGuide.TRANSITION_MS), label = "choice ring")
+    val shape = RoundedCornerShape(u.d(TvGuide.CHOICE_RADIUS))
+    val innerShape = RoundedCornerShape(u.d(TvGuide.CHOICE_RADIUS - TvGuide.CHOICE_INSET))
     Box(modifier.onFocusChanged { focused = it.isFocused }
-        .clip(shape).background(fill)
+        .clip(shape).background(frame).border(u.d(TvGuide.RING), ring, shape)
         .clickable(role = Role.Button, onClick = onClick)
-        .padding(horizontal = u.d(28), vertical = u.d(11))) {
-        Label(label, u.d(34), if (focused) DarkInk else Ink, bold = true)
+        .padding(u.d(TvGuide.CHOICE_INSET))) {
+        // Narrow dark separation keeps a mint outline visible around a mint action.
+        Box(Modifier.background(fill, innerShape).padding(
+            horizontal = u.d(28 - TvGuide.CHOICE_INSET),
+            vertical = u.d(11 - TvGuide.CHOICE_INSET))) {
+            Label(label, u.d(34), if (focused) DarkInk else Ink, bold = true)
+        }
     }
 }
 
