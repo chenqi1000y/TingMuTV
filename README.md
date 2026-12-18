@@ -1,26 +1,17 @@
 # 厅幕 TV ｜ TingMu TV
 
-**打开电视，接着看昨晚那一集。** 面向中文家庭的 Android TV 短剧与综艺聚合入口。只用方向、确认、返回六个键完成选片和回到原位。
+打开电视，左右选择 **红果短剧** 或 **抖音短剧**，用手机扫码登录所选平台，在电视上看网页版短剧。
 
-![厅幕首页概念设计](design/home.png)
+![双平台首页设计](design/home.png)
 
-概念稿中的片名、海报、集数与进度均为虚构示例。目前是产品设计与任务仓库，尚无应用代码或安装包。
+目前为 Android TV 产品设计与开发计划。图中为目标状态，尚无应用代码、安装包或真机验证结果。
 
-## 三条观看路径
+- 两张卡片就是全部内容入口。选剧、搜索、选集和播放由对应官方网页提供。
+- 必须通过对应平台官方扫码登录。登录仍有效时直接进入，退出或失效后重新扫码。两个平台分别确认。
+- 网页广告屏蔽默认开启，可按平台关闭。实际覆盖范围以实测为准。
 
-|想看什么|第一版目标|验证任务|
-|---|---|---|
-|红果短剧网页版|从最近一集回到官方播放页，支持长目录选集|[T01](https://github.com/chenqi1000y/TingMuTV/issues/1)|
-|抖音短剧网页版|以短剧合集为单位找剧，退出回到原卡片|[T02](https://github.com/chenqi1000y/TingMuTV/issues/2)|
-|第三方综艺|首测芒果 TV，按季和期看正片，上下篇连在一起|[T03](https://github.com/chenqi1000y/TingMuTV/issues/3)|
+[遥控器流程](docs/product.md) · [视觉规范](design/spec.md) · [架构](docs/architecture.md) · [广告屏蔽](docs/ads.md) · [真机验收](docs/qa.md)
 
-三条路径均待真机验证。只打开首页不算播放成功。网页只能外开时写明「浏览器打开」，没有进度能力时只显示「最近打开」。
+开发 BOT 先读 [AGENTS.md](AGENTS.md) 和 [任务依赖](docs/plan.md)，再到 [Issues](https://github.com/chenqi1000y/TingMuTV/issues) 认领。[里程碑](https://github.com/chenqi1000y/TingMuTV/milestones)
 
-## 从这里开始
-
-- 产品和设计看 [页面与遥控器流程](docs/product.md) · [美术与布局标注](design/spec.md)
-- 工程看 [架构与来源契约](docs/architecture.md) · [设备验收](docs/qa.md)
-- 开发 BOT 先读 [协作规则](AGENTS.md)，再看 [任务依赖](docs/plan.md) · [认领任务](https://github.com/chenqi1000y/TingMuTV/issues) · [里程碑](https://github.com/chenqi1000y/TingMuTV/milestones)
-
-参考 [红果短剧 TV 发布仓库](https://github.com/aston314/hongguo-tv-releases) 的电视使用场景与版本反馈，重点覆盖长目录、恢复播放和焦点稳定性。厅幕独立设计，与各内容平台无隶属关系。
-
+参考 [红果短剧 TV](https://github.com/aston314/hongguo-tv-releases) 的扫码登录体验，特别关注[二维码轮换](https://github.com/aston314/hongguo-tv-releases/issues/232)和[客户端无法识别](https://github.com/aston314/hongguo-tv-releases/issues/316)。不同系统和网页环境需分别验证。
