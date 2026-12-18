@@ -4,33 +4,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
+import androidx.compose.runtime.*
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import java.text.DateFormat
+import java.util.Date
+import tv.tingmu.shell.ui.*
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -48,7 +27,7 @@ class MainActivity : ComponentActivity() {
                 shell = shell.finish(pending)
             }
             MaterialTheme {
-                DemoScreen(shell, { shell = shell.select(it) }, { shell = shell.select(it).start() })
+                DemoScreen(shell, { shell = shell.select(it) }, { shell = shell.select(it).start() }, { shell = shell.cancel() })
             }
         }
     }
@@ -59,49 +38,38 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private enum class DemoPanel { Home, Settings, Login }
+
 @Composable
-private fun DemoScreen(shell: DemoShell, select: (PlatformId) -> Unit, start: (PlatformId) -> Unit) {
-    val leftFocus = remember { FocusRequester() }
-    val primary = Color(0xFFF5FAF9)
-    val secondary = Color(0xFFBED0D1)
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF04191E))) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = maxWidth / 24, vertical = maxHeight / 20),
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text("厅幕 TV  /  离线演示", color = Color(0xFF63F5CE), fontSize = 20.sp)
-            Spacer(Modifier.height(12.dp))
-            Text("选择平台", color = primary, fontSize = 36.sp)
-            Text("左右键选择，确认键模拟状态，等待时按返回取消。", color = secondary, fontSize = 18.sp)
-            Spacer(Modifier.height(22.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                for (platform in PlatformId.entries) {
-                    val left = platform == PlatformId.HONGGUO
-                    val focus = if (left) Modifier.focusRequester(leftFocus) else Modifier
-                    Button(
-                        onClick = { start(platform) },
-                        modifier = Modifier.weight(1f).heightIn(min = 88.dp).then(focus)
-                            .onFocusChanged { if (it.isFocused) select(platform) },
-                        colors = ButtonDefaults.colors(
-                            containerColor = if (left) Color(0xFF563934) else Color(0xFF254751),
-                            contentColor = primary, focusedContainerColor = Color(0xFF63F5CE),
-                            focusedContentColor = Color(0xFF03221C)
-                        )
-                    ) {
-                        Column {
-                            Text(platform.label, fontSize = 24.sp)
-                            Text(when (shell.status(platform)) {
-                                DemoStatus.Locked -> "已锁定"
-                                is DemoStatus.Pending -> "演示中 · 仍锁定"
-                                DemoStatus.Simulated -> "演示完成 · 仍锁定"
-                            }, fontSize = 16.sp)
-                        }
-                    }
-                }
+private fun DemoScreen(shell: DemoShell, select: (PlatformId) -> Unit, start: (PlatformId) -> Unit,
+                       cancelPending: () -> Unit) {
+    var panel by remember { mutableStateOf(DemoPanel.Home) }
+    fun back() { panel = if (panel == DemoPanel.Login) DemoPanel.Settings else DemoPanel.Home }
+    BackHandler(enabled = panel != DemoPanel.Home) { back() }
+    when (panel) {
+        DemoPanel.Home -> {
+            val clock by produceState(initialValue = "") {
+                val format = DateFormat.getTimeInstance(DateFormat.SHORT)
+                while (true) { value = format.format(Date()); delay(60_000 - System.currentTimeMillis() % 60_000) }
             }
-            Spacer(Modifier.height(20.dp))
-            Text("当前：${shell.selected.label}。本演示不联网，不能扫码、登录或播放。", color = secondary, fontSize = 16.sp)
+            TvHome(shell.selected, "选择平台", "本演示不联网，确认键仅模拟状态，不会开始播放。",
+                "厅幕 TV  /  离线演示", clock, { p ->
+                    when (shell.status(p)) {
+                        DemoStatus.Locked -> TileCopy("已锁定", "模拟确认")
+                        is DemoStatus.Pending -> TileCopy("演示中 · 仍锁定", "正在模拟")
+                        DemoStatus.Simulated -> TileCopy("演示完成 · 仍锁定", "再次模拟")
+                    }
+                }, { AdNotice.Unavailable }, select, start, {
+                    cancelPending(); panel = DemoPanel.Settings
+                })
+        }
+        DemoPanel.Settings -> TvNoticePanel("设置 · 离线演示", "尚未接入真实账号或广告规则。可预览登录不可用时的面板样式。",
+            "查看面板", { panel = DemoPanel.Login }, { back() })
+        DemoPanel.Login -> {
+            var tried by remember { mutableStateOf(false) }
+            TvLoginFrame(shell.selected, if (tried) "离线演示：重试后仍无官方网页，无法扫码。"
+                else "离线演示：此处不显示登录码，也不能扫码。", LoginNotice.Unsupported,
+                { tried = true }, { back() }) { Text("无官方网页 · 演示占位", color = Muted) }
         }
     }
-    LaunchedEffect(Unit) { leftFocus.requestFocus() }
 }
