@@ -88,12 +88,121 @@ prepare() {
 
 checker=.github/workflows/tools/tv_smoke_evidence.py
 
+host_namespace_identity() {
+  local current
+  current=$(readlink /proc/self/ns/net) || return 1
+  [[ "$current" =~ ^net:\[[0-9]+\]$ &&
+     "${TV_RUNNER_NETNS:-}" =~ ^net:\[[0-9]+\]$ &&
+     "$current" == "${TV_EXPECTED_NETNS:-}" && "$current" != "${TV_RUNNER_NETNS:-}" &&
+     "${TV_RUNNER_UID:-}" =~ ^[1-9][0-9]*$ && "$EUID" == "$TV_RUNNER_UID" ]] || return 1
+  awk '
+    /^NoNewPrivs:/ && $2 == 1 { blocked++ }
+    /^Cap(Inh|Prm|Eff|Bnd|Amb):/ && $2 ~ /^0+$/ { zero++ }
+    END { exit !(blocked == 1 && zero == 5) }
+  ' /proc/self/status
+}
+
+verify_no_host_egress() {
+  # This is the *Linux host namespace* where the unprivileged emulator and adb run.
+  # No non-loopback links and no routes except Linux's own local loopback entries.
+  host_namespace_identity || return 1
+  local family
+  if [[ -n "${emulator_pid:-}" ]]; then
+    [[ "$(readlink "/proc/$emulator_pid/ns/net" 2>/dev/null)" == "$TV_EXPECTED_NETNS" ]] || return 1
+  fi
+  /usr/sbin/ip -o link show 2>/dev/null | awk '
+    NF {
+      entries++
+      if ($2 == "lo:" && $3 ~ /<[^>]*LOOPBACK[^>]*>/ &&
+          $3 ~ /[<,]UP[,>]/) loopback++
+    }
+    END { exit !(entries == 1 && loopback == 1) }
+  ' || return 1
+  for family in 4 6; do
+    /usr/sbin/ip -o "-$family" route show table all 2>/dev/null | awk '
+      !NF { next }
+      ($1 == "local" || $1 == "broadcast") &&
+        $2 ~ /^(127[.]|::1([/]|$))/ && $3 == "dev" && $4 == "lo" { next }
+      { unexpected++ }
+      END { exit (unexpected != 0) }
+    ' || return 1
+  done
+}
+
+shutdown_namespace() {
+  local result="$1"
+  trap - EXIT
+  if ! timeout 12s /usr/bin/sudo -n /usr/sbin/ip netns delete "$managed_netns" >/dev/null 2>&1; then
+    record 'TV_SMOKE_STATUS=FAILED reason=namespace_cleanup_failed'
+    result=1
+  elif (( result == 0 )) && [[ "${contained_completed:-0}" == 1 ]]; then
+    record 'TV_SMOKE_STATUS=COMPLETED: Android TV emulator only; see per-class passes and skips (not physical TV, network, login or playback acceptance)'
+  fi
+  exit "$result"
+}
+
+run_in_loopback_namespace() {
+  # Only setup/removal of this single fresh namespace needs temporary host privilege.
+  # The engine, adb server and whole smoke then run as the original non-root GitHub user,
+  # without capabilities or inherited proxy, credential, or adb configuration variables.
+  local expected original run_home inner_rc
+  test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+  if [[ "$EUID" == 0 || ! "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ||
+        ! "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ||
+        ! -x /usr/bin/sudo || ! -x /usr/sbin/ip || ! -x /usr/bin/setpriv ]]; then
+    record 'TV_SMOKE_STATUS=SKIPPED reason=host_namespace_tools_unavailable no_apk_installed'
+    return 0
+  fi
+  if ! original=$(readlink /proc/self/ns/net) || [[ ! "$original" =~ ^net:\[[0-9]+\]$ ]]; then
+    record 'TV_SMOKE_STATUS=SKIPPED reason=runner_namespace_unreadable no_apk_installed'
+    return 0
+  fi
+  managed_netns="tingmu-tv-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$$"
+  if ! timeout 12s /usr/bin/sudo -n /usr/sbin/ip netns add "$managed_netns" >/dev/null 2>&1; then
+    record 'TV_SMOKE_STATUS=SKIPPED reason=namespace_creation_unavailable no_apk_installed'
+    return 0
+  fi
+  contained_completed=0
+  trap 'shutdown_namespace "$?"' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  if ! timeout 12s /usr/bin/sudo -n /usr/sbin/ip -n "$managed_netns" link set dev lo up >/dev/null 2>&1 ||
+     ! expected=$(timeout 12s /usr/bin/sudo -n /usr/sbin/ip netns exec "$managed_netns" \
+       /usr/bin/readlink /proc/self/ns/net 2>/dev/null) ||
+     [[ ! "$expected" =~ ^net:\[[0-9]+\]$ || "$expected" == "$original" ]]; then
+    record 'TV_SMOKE_STATUS=SKIPPED reason=namespace_loopback_or_identity_unavailable no_apk_installed'
+    return 0
+  fi
+  run_home=$(mktemp -d "$tv_dir/inner-home.XXXXXX")
+  inner_rc=0
+  /usr/bin/sudo -n /usr/sbin/ip netns exec "$managed_netns" \
+    /usr/bin/setpriv --reuid "$EUID" --regid "$(id -g)" --init-groups \
+      --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+    /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 HOME="$run_home" \
+      TMPDIR="$run_home" ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 \
+      GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUNNER_OS=Linux RUNNER_ARCH=X64 \
+      RUNNER_TEMP="$RUNNER_TEMP" JAVA_HOME_17_X64="$JAVA_HOME_17_X64" ANDROID_HOME="$ANDROID_HOME" \
+      GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+      GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" VERIFIED_APP_SHA="$VERIFIED_APP_SHA" \
+      VERIFIED_TEST_SHA="$VERIFIED_TEST_SHA" TV_RUNNER_UID="$EUID" TV_RUNNER_NETNS="$original" \
+      TV_EXPECTED_NETNS="$expected" \
+    /usr/bin/bash .github/workflows/tools/android_tv_smoke.sh contained-run \
+      2>"$tv_dir/contained-stderr.log" || inner_rc=$?
+  if (( inner_rc != 0 )); then
+    record 'TV_CONTAINED_RUN=FAILED see_sanitized_smoke_receipt'
+    return "$inner_rc"
+  fi
+  contained_completed=1
+}
+
 airplane_state() { a shell cmd connectivity airplane-mode 2>/dev/null | tr -d '\r'; }
 
 offline() {
   # Stream only fixed classifications out of Android diagnostics. No raw network state is
   # retained, and "missing output" or a failed shell call can never establish isolation.
   local mode state family
+  network_status=host_egress_not_verified
+  verify_no_host_egress || return 1
   network_status=airplane_query_failed
   mode=$(airplane_state) || return 1
   network_status=airplane_not_enabled
@@ -147,7 +256,8 @@ offline() {
         else print "no_routable_default"
       }') || return 1
     network_status="ipv${family}_$state"
-    [[ "$state" == no_routable_default ]] || return 1
+    case "$state" in no_routable_default|default_route_present) ;; *) return 1;; esac
+    if [[ "$family" == 4 ]]; then guest_ipv4="$state"; else guest_ipv6="$state"; fi
   done
   network_status=isolated
 }
@@ -184,7 +294,7 @@ isolate_guest_network() {
   # Network teardown is asynchronous. Neither silence nor the startup flag waives these checks.
   for attempt in {1..10}; do
     if offline; then
-      record 'GUEST_NETWORK_ISOLATION=VERIFIED airplane_enabled no_default_or_registered_networks no_default_ipv4_ipv6_routes'
+      record "GUEST_NETWORK_ISOLATION=VERIFIED airplane_enabled no_default_or_registered_networks host_egress_blocked ipv4_guest=$guest_ipv4 ipv6_guest=$guest_ipv6"
       return 0
     fi
     sleep 2
@@ -348,16 +458,26 @@ start_tv_emulator() {
 run_tv() {
   local app=artifacts/runtime/apk/TingMuTV-online-debug.apk
   local test_apk=artifacts/runtime/test/TingMuTV-online-debug-androidTest.apk
-  stage=artifact_integrity
+  stage=host_egress_attestation
   emulator_pid=
+  adb_started=0
   finish() {
     rc=$?
     trap - EXIT
     if (( rc != 0 )); then record "TV_SMOKE_STATUS=FAILED stage=$stage"; fi
     stop_owned_emulator || true
+    if (( adb_started )) && host_namespace_identity; then
+      timeout 10s "$adb_bin" kill-server >/dev/null 2>&1 || true
+    fi
     exit "$rc"
   }
   trap finish EXIT
+  if ! verify_no_host_egress; then
+    record 'HOST_EGRESS_ISOLATION=FAILED reason=independent_attestation_refused no_apk_installed'
+    return 1
+  fi
+  record 'HOST_EGRESS_ISOLATION=VERIFIED dedicated_loopback_only no_nonloopback_routes'
+  stage=artifact_integrity
 
   test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
   [[ "$VERIFIED_APP_SHA" =~ ^[0-9a-f]{64}$ && "$VERIFIED_TEST_SHA" =~ ^[0-9a-f]{64}$ ]]
@@ -366,6 +486,7 @@ run_tv() {
   record "instrumentation_apk_sha256=$VERIFIED_TEST_SHA"
 
   stage=emulator_boot
+  adb_started=1
   start_tv_emulator
   [[ "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1 ]]
   [[ "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = 36 ]]
@@ -425,11 +546,12 @@ run_tv() {
   done
   stage=instrumentation_results
   (( unsuccessful == 0 ))
-  record 'TV_SMOKE_STATUS=COMPLETED: Android TV emulator only; see per-class passes and skips (not physical TV, network, login or playback acceptance)'
+  record 'TV_GUEST_TESTS=COMPLETED; final smoke result follows host namespace cleanup'
 
 }
 case "${1:-}" in
   prepare) prepare ;;
-  run) run_tv ;;
+  run) run_in_loopback_namespace ;;
+  contained-run) run_tv ;;
   *) exit 2 ;;
 esac

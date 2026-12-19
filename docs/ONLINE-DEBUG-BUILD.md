@@ -23,4 +23,6 @@ TV 模拟器测试前必须验证飞行模式已开启且系统没有活动默�
 
 模拟器启动先开 adb，再等待官方 TV AVD 同时出现指定串号并完成开机。原因不明的启动失败最多重试一次，仍用清空数据的同一官方镜像；可识别的端口、KVM、资源或镜像配置故障不会重试。未完成开机不安装任何 APK。回执只给出标准化诊断、等待时间及 adb 连接状态；不上传模拟器原始日志。
 
-TV job 使用官方 Emulator 的 [`-no-ethernet` 源码选项](https://android.googlesource.com/platform/external/qemu/+/d446eb2c8d5205870c10c12190b938bff4a16820^1..d446eb2c8d5205870c10c12190b938bff4a16820/)（仅受支持的 TV 虚拟硬件有效），并等待 Android ConnectivityService 就绪后开启飞行模式。安装前须同时查证没有默认/已注册网络、IPv4 和 IPv6 均无可路由的默认路径。状态不明、没有相应官方能力、未断开或诊断失败均不安装、不截图；严格守卫也在截图及测试前重新验证。不收集原始网络诊断或流量。
+TV job 使用官方 Emulator 的 [`-no-ethernet` 源码选项](https://android.googlesource.com/platform/external/qemu/+/d446eb2c8d5205870c10c12190b938bff4a16820^1..d446eb2c8d5205870c10c12190b938bff4a16820/)。下载 SDK 与 APK 后，模拟器和独立 adb 服务在 [Linux 网络命名空间](https://github.com/iproute2/iproute2/blob/main/man/man8/ip-netns.8.in) 中以原 runner 的非 root 身份运行。sudo 只创建一次性命名空间、开启其回环及最终清理；不改主机防火墙或路由，也不向测试进程传凭据、代理配置或已有 ADB 会话。
+
+安装前、截图前后及每组测试前分别验证：该进程和模拟器确在同一个独立命名空间，只有回环接口和本地路由；Android 飞行模式开启且 ConnectivityService 没有默认或已注册网络。模拟器内核仍可能有虚拟默认路由，回执如实标注是否存在；不能把它混同为可用的宿主外联。任一证据不可验证则不继续，不收集或上传原始网络诊断、地址、命名空间路径或流量。
