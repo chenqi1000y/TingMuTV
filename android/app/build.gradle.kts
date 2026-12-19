@@ -48,6 +48,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.tv:tv-material:1.0.0")
     add("onlineImplementation", "androidx.webkit:webkit:1.13.0")
+    add("onlineImplementation", "com.squareup.okhttp3:okhttp:4.12.1")
+    add("onlineImplementation", "com.google.code.gson:gson:2.14.0")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
