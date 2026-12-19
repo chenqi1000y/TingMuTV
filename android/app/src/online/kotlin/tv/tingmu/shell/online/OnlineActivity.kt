@@ -100,6 +100,7 @@ class OnlineActivity : ComponentActivity() {
                         )
                     }
                     OnlineScreen.ACCESS -> {
+                        val isHongguo = f.platform == PlatformId.HONGGUO
                         val info = when {
                             !f.active -> "回到前台后可重新检查。"
                             !f.connected -> "当前没有可用网络。连接网络后重新检查。"
@@ -107,10 +108,18 @@ class OnlineActivity : ComponentActivity() {
                             f.result != null -> f.result.label
                             else -> "可重新检查官网连接。恢复网络不会自动登录。"
                         }
-                        TvLoginFrame(f.platform, info,
-                            if (f.connected) LoginNotice.Unsupported else LoginNotice.Offline,
-                            { entry.retry(); publish() }, back,
-                            secondaryAction = TvPanelAction("检查站点隔离") { entry.requestIsolationCheck(); publish() }) {
+                        val notice = when {
+                            !f.connected -> LoginNotice.Offline
+                            isHongguo -> LoginNotice.ProviderNotConnected
+                            else -> LoginNotice.Unsupported
+                        }
+                        TvLoginFrame(f.platform, info, notice, { entry.retry(); publish() }, back,
+                            secondaryAction = TvPanelAction(if (isHongguo) "检查本机支持" else "检查站点隔离") {
+                                entry.requestIsolationCheck(); publish()
+                            },
+                            title = if (isHongguo) "红果短剧登录检查" else "扫码登录${f.platform.label}",
+                            retryLabel = if (isHongguo) "重查官网连接" else "刷新",
+                            focusSecondaryInitially = isHongguo) {
                             // Text only: the blank diagnostic WebView is never attached to this region.
                             val status = when (f.isolationResult) {
                                 ProfileProbe.ISOLATED -> "已验证独立 WebView 配置；这不是扫码授权。"
@@ -120,7 +129,7 @@ class OnlineActivity : ComponentActivity() {
                                 null -> if (f.isolationPending != null) "正在检查本机配置…"
                                     else "尚未检查本机站点隔离。"
                             }
-                            AccessStatus(status)
+                            AccessStatus(status, isHongguo)
                         }
                     }
                     OnlineScreen.SETTINGS -> TvNoticePanel("设置", "请使用电视系统设置调整网络。自建更新服务尚未配置。",
@@ -161,13 +170,13 @@ class OnlineActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AccessStatus(isolation: String) {
+private fun AccessStatus(isolation: String, isHongguo: Boolean) {
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         // The region of TvLoginFrame has LOGIN_REGION reference units of width.
         val u = Units(maxWidth / TvGuide.LOGIN_REGION)
         Column(horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(u.d(24))) {
-            Label("尚无经过验证的官方扫码入口", u.d(34), Muted)
+            Label(if (isHongguo) "暂时无需用手机扫码" else "尚无经过验证的官方扫码入口", u.d(34), Muted)
             Label(isolation, u.d(31), Muted, lines = 3)
         }
     }

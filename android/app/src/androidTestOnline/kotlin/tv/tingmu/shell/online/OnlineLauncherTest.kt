@@ -91,11 +91,14 @@ class OnlineLauncherTest {
         verifyHomeFocus("hongguo")
         phase(Phase.HOME_FOCUS_VERIFIED)
         key(KeyEvent.KEYCODE_DPAD_CENTER, first = true)
-        screen.onNodeWithText("扫码登录红果短剧").assertIsDisplayed()
+        screen.onNodeWithText("红果短剧登录检查").assertIsDisplayed()
+        screen.onNodeWithText("重查官网连接").assertIsDisplayed()
         screen.onNodeWithText("尚未检查本机站点隔离。").assertIsDisplayed()
+        screen.onNodeWithText("检查本机支持").assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_UP)
         screen.onNodeWithText("返回").assertIsFocused()
         key(KeyEvent.KEYCODE_DPAD_DOWN)
-        screen.onNodeWithText("检查站点隔离").assertIsFocused()
+        screen.onNodeWithText("检查本机支持").assertIsFocused()
         key(KeyEvent.KEYCODE_DPAD_CENTER)
         val terminal = listOf("已验证独立 WebView 配置；这不是扫码授权。",
             "此设备不支持独立 WebView 配置，观看仍锁定。",
@@ -106,7 +109,7 @@ class OnlineLauncherTest {
             screen.onAllNodes(terminal).fetchSemanticsNodes().size == 1
         }
         screen.onNode(terminal).assertIsDisplayed()
-        screen.onNodeWithText("尚无经过验证的官方扫码入口").assertIsDisplayed()
+        screen.onNodeWithText("暂时无需用手机扫码").assertIsDisplayed()
         key(KeyEvent.KEYCODE_BACK)
         verifyHomeFocus("hongguo")
     }
