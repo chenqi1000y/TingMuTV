@@ -525,6 +525,9 @@ start_tv_emulator() {
   local deadline=$((SECONDS + 300))
   # Bring up adb before the emulator so discovery cannot race server startup.
   start_local_adb || return 1
+  # Keep the existing GLES software renderer; isolate one variable in the hosted
+  # TV smoke. Android documents this flag for workloads that do not need Vulkan.
+  record 'EMULATOR_GRAPHICS_REQUEST gpu=swiftshader vulkan=disabled_by_cli'
   for attempt in 1 2; do
     if ! serial_free; then
       record 'EMULATOR_STARTUP=FAILED reason=serial_not_free no_apk_installed'
@@ -541,7 +544,7 @@ start_tv_emulator() {
     rc=none
     # Both attempts cold-boot the same official image using freshly wiped guest userdata.
     "$emulator" "@$avd" -port 5554 -no-window -no-audio -no-boot-anim -no-metrics -no-snapshot \
-      -wipe-data -no-ethernet -accel on -gpu swiftshader -cores 2 -memory 2048 > "$log" 2>&1 &
+      -wipe-data -no-ethernet -accel on -gpu swiftshader -feature -Vulkan -cores 2 -memory 2048 > "$log" 2>&1 &
     emulator_pid=$!
     record "EMULATOR_STARTUP=ATTEMPT number=$attempt"
     while (( SECONDS < limit )); do

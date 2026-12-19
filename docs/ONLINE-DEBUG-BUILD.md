@@ -26,3 +26,5 @@ TV 模拟器测试前必须验证飞行模式已开启且系统没有活动默�
 TV job 使用官方 Emulator 的 [`-no-ethernet` 源码选项](https://android.googlesource.com/platform/external/qemu/+/d446eb2c8d5205870c10c12190b938bff4a16820^1..d446eb2c8d5205870c10c12190b938bff4a16820/)。下载 SDK 与 APK 后，模拟器和独立 adb 服务在 [Linux 网络命名空间](https://github.com/iproute2/iproute2/blob/main/man/man8/ip-netns.8.in) 中以原 runner 的非 root 身份运行。sudo 只创建一次性命名空间、开启其回环及最终清理；不改主机防火墙或路由，也不向测试进程传凭据、代理配置或已有 ADB 会话。
 
 安装前、截图前后及每组测试前分别验证：该进程和模拟器确在同一个独立命名空间，只有回环接口和本地路由；Android 飞行模式开启且 ConnectivityService 没有默认或已注册网络。模拟器内核仍可能有虚拟默认路由，回执如实标注是否存在；不能把它混同为可用的宿主外联。任一证据不可验证则不继续，不收集或上传原始网络诊断、地址、命名空间路径或流量。
+
+TV smoke 固定保留 SwiftShader 的 OpenGL ES 软件渲染，并用 [Android Emulator 官方参数](https://developer.android.com/studio/run/emulator-troubleshooting) 在该次验证中请求关闭 Vulkan。模拟器 37.3.10 的 CI 曾在安装及冷启动通过后、首个仪器用例尚未结束时中断；模拟器退出状态 139 与 SIGSEGV 一致，但没有证据能定位到 Vulkan 或具体调用。此项是单变量验证，不改变 APK、TV 镜像、KVM、网络隔离或截图的安全条件，也不代表真实设备图形或播放验收。
