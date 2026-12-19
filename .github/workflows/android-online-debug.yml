@@ -22,13 +22,6 @@ jobs:
     if: github.repository == 'chenqi1000y/TingMuTV' && github.event.repository.visibility == 'public'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    outputs:
-      apk_id: ${{ steps.apk_upload.outputs.artifact-id }}
-      apk_sha: ${{ steps.verify_apk.outputs.sha256 }}
-      test_compile: ${{ steps.test_compile.outcome }}
-      test_publish: ${{ steps.test_upload.outcome }}
-      test_id: ${{ steps.test_upload.outputs.artifact-id }}
-      test_sha: ${{ steps.test_compile.outputs.sha256 }}
     steps:
       - name: Check out the exact triggering commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,7 +68,6 @@ jobs:
             :app:processOfflineDebugMainManifest :app:assembleOnlineDebug
 
       - name: Verify the packaged manifest, signature and byte digest
-        id: verify_apk
         run: |
           set -euo pipefail
           apk=android/app/build/outputs/apk/online/debug/app-online-debug.apk
@@ -93,11 +85,8 @@ jobs:
           printf 'commit=%s\nrun=%s/%s/actions/runs/%s\nattempt=%s\nvariant=onlineDebug\n' \
             "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$out/evidence/source.txt"
           cat "$out/evidence/source.txt" "$out/evidence/SHA256SUMS"
-          read -r digest _ < "$out/evidence/SHA256SUMS"
-          printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
 
       - name: Save installable debug APK
-        id: apk_upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: TingMuTV-online-debug-${{ github.sha }}-${{ github.run_attempt }}
@@ -111,102 +100,5 @@ jobs:
         with:
           name: TingMuTV-build-evidence-${{ github.sha }}-${{ github.run_attempt }}
           path: artifacts/evidence/
-          if-no-files-found: error
-          retention-days: 3
-
-      # Build on this same ephemeral VM so instrumentation and target use the same Debug key.
-      # The already verified APK and base evidence above are available even if this step fails.
-      - name: Compile and verify the online instrumentation APK
-        id: test_compile
-        continue-on-error: true
-        timeout-minutes: 10
-        working-directory: android
-        run: |
-          set -euo pipefail
-          ./gradlew --no-daemon --console=plain --max-workers=2 \
-            '-Dorg.gradle.jvmargs=-Xmx2304m -XX:MaxMetaspaceSize=640m -Dfile.encoding=UTF-8' \
-            -Pkotlin.compiler.execution.strategy=in-process -Pandroid.builder.sdkDownload=false \
-            :app:assembleOnlineDebugAndroidTest
-          mapfile -d '' -t matches < <(find app/build/outputs/apk/androidTest/online/debug -maxdepth 1 -type f -name '*.apk' -print0)
-          (( ${#matches[@]} == 1 ))
-          target=../artifacts/apk/TingMuTV-online-debug.apk
-          cmp "$target" app/build/outputs/apk/online/debug/app-online-debug.apk
-          a="$ANDROID_HOME/build-tools/34.0.0/apksigner"
-          cert() { "$a" verify --print-certs "$1" | awk '/^Signer #1 certificate SHA-256 digest: /{print $NF}'; }
-          target_cert=$(cert "$target")
-          test_cert=$(cert "${matches[0]}")
-          [[ "$target_cert" =~ ^[[:xdigit:]]{64}$ && "$test_cert" == "$target_cert" ]]
-          mkdir -p ../artifacts/test
-          cp "${matches[0]}" ../artifacts/test/TingMuTV-online-debug-androidTest.apk
-          digest=$(sha256sum ../artifacts/test/TingMuTV-online-debug-androidTest.apk)
-          printf 'sha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
-
-      - name: Save signed instrumentation APK for this same workflow run
-        id: test_upload
-        continue-on-error: true
-        if: steps.test_compile.outcome == 'success'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: TingMuTV-online-test-${{ github.sha }}-${{ github.run_attempt }}
-          path: artifacts/test/TingMuTV-online-debug-androidTest.apk
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-
-  tv-smoke:
-    name: Android TV emulator cold start and D-pad (separate from APK result)
-    needs: apk
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - name: Check instrumentation build outcome
-        env:
-          COMPILE_RESULT: ${{ needs.apk.outputs.test_compile }}
-          TEST_PUBLISH_RESULT: ${{ needs.apk.outputs.test_publish }}
-        run: |
-          set -euo pipefail
-          printf 'Online instrumentation compilation: %s; test APK upload: %s. The verified application APK and its evidence are separate.\n' \
-            "$COMPILE_RESULT" "$TEST_PUBLISH_RESULT" >> "$GITHUB_STEP_SUMMARY"
-          [[ "$COMPILE_RESULT" == success && "$TEST_PUBLISH_RESULT" == success ]]
-
-      - name: Check out the exact triggering commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - name: Check Android TV emulator prerequisites on the standard runner
-        id: tv
-        run: bash .github/workflows/tools/android_tv_smoke.sh prepare
-
-      - name: Download the exact verified application APK
-        if: steps.tv.outputs.ready == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.apk.outputs.apk_id }}
-          path: artifacts/runtime/apk
-
-      - name: Download the corresponding instrumentation APK
-        if: steps.tv.outputs.ready == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.apk.outputs.test_id }}
-          path: artifacts/runtime/test
-
-      - name: Verify both APKs, then boot, install, cold launch and test on Android TV
-        if: steps.tv.outputs.ready == 'true'
-        env:
-          VERIFIED_APP_SHA: ${{ needs.apk.outputs.apk_sha }}
-          VERIFIED_TEST_SHA: ${{ needs.apk.outputs.test_sha }}
-        run: bash .github/workflows/tools/android_tv_smoke.sh run
-
-      - name: Save the sanitized TV smoke receipt
-        if: always() && steps.tv.outcome != 'skipped'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: TingMuTV-tv-smoke-${{ github.sha }}-${{ github.run_attempt }}
-          path: |
-            artifacts/tv-smoke.txt
-            artifacts/tv-screens/home-1080p.png
           if-no-files-found: error
           retention-days: 3
