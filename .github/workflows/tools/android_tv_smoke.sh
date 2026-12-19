@@ -80,6 +80,52 @@ prepare() {
   printf 'ready=true\n' >> "$GITHUB_OUTPUT"
 }
 
+checker=.github/workflows/tools/tv_smoke_evidence.py
+
+offline() {
+  [[ "$(a shell cmd connectivity airplane-mode | tr -d '\r')" == enabled ]] &&
+    a shell dumpsys connectivity | tr -d '\r' > "$tv_dir/connectivity.txt" &&
+    grep -Eq '^[[:space:]]*Active default network: none[[:space:]]*$' "$tv_dir/connectivity.txt"
+}
+
+cold_home_screenshot() {
+  # Do not capture or publish any login, QR, WebView, post-D-pad or third-party view.
+  owned_window() {
+    a shell dumpsys window windows | tr -d '\r' > "$tv_dir/windows.txt" &&
+      grep -Eq '^[[:space:]]*mCurrentFocus=.* tv[.]tingmu[.]app[.]debug/tv[.]tingmu[.]shell[.]online[.]OnlineActivity[ }]' \
+        "$tv_dir/windows.txt"
+  }
+  if ! offline; then
+    record 'HOME_SCREENSHOT=SKIP (guest offline state was not verified)'
+    return 0
+  fi
+  local ready=0 attempt
+  for attempt in 1 2 3; do
+    if owned_window &&
+      a shell uiautomator dump --compressed /data/local/tmp/tingmu-ci-home.xml > /dev/null &&
+      a exec-out cat /data/local/tmp/tingmu-ci-home.xml > "$tv_dir/home.xml" &&
+      python3 "$checker" home "$tv_dir/home.xml" 2>/dev/null; then
+      ready=1
+      break
+    fi
+    sleep 1
+  done
+  if (( ready != 1 )); then
+    record 'HOME_SCREENSHOT=SKIP (app-owned cold HOME could not be confirmed)'
+    return 0
+  fi
+  mkdir -p artifacts/tv-screens
+  if a exec-out screencap -p > "$tv_dir/home-raw.png" &&
+    owned_window && offline &&
+    python3 "$checker" png "$tv_dir/home-raw.png" "$tv_dir/home-sanitized.png"; then
+    mv "$tv_dir/home-sanitized.png" artifacts/tv-screens/home-1080p.png
+    record 'HOME_SCREENSHOT=SAVED (1920x1080, cold HOME; no visual-match or login claim)'
+    record "home_screenshot_sha256=$(sha256sum artifacts/tv-screens/home-1080p.png | cut -d' ' -f1)"
+  else
+    record 'HOME_SCREENSHOT=SKIP (guarded capture or 1080p format check failed)'
+  fi
+}
+
 run_tv() {
   local app=artifacts/runtime/apk/TingMuTV-online-debug.apk
   local test_apk=artifacts/runtime/test/TingMuTV-online-debug-androidTest.apk
@@ -96,6 +142,7 @@ run_tv() {
   }
   trap finish EXIT
 
+  test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
   [[ "$VERIFIED_APP_SHA" =~ ^[0-9a-f]{64}$ && "$VERIFIED_TEST_SHA" =~ ^[0-9a-f]{64}$ ]]
   printf '%s  %s\n%s  %s\n' "$VERIFIED_APP_SHA" "$app" "$VERIFIED_TEST_SHA" "$test_apk" | sha256sum --check --status
   record "apk_sha256=$VERIFIED_APP_SHA"
@@ -124,9 +171,27 @@ run_tv() {
   record "emulator_profile=$(a shell getprop ro.product.model | tr -d '\r') api=36"
   record "resolution=$(a shell wm size | tr -d '\r' | paste -sd ';')"
   # No test accounts, cookies, QR codes, playback or network acceptance belong in this smoke.
+  stage=emulator_network_isolation
   a shell cmd connectivity airplane-mode enable >/dev/null
-  a shell svc wifi disable
-  a shell svc data disable
+  if [[ "$(a shell pm has-feature android.hardware.wifi | tr -d '\r')" == true ]]; then
+    a shell svc wifi disable
+  fi
+  # Plain Android TV has no phone service. Do not call svc data on it.
+  if [[ "$(a shell pm has-feature android.hardware.telephony | tr -d '\r')" == true ]]; then
+    a shell svc data disable
+  fi
+  # Some TV images may keep Ethernet up in airplane mode. This affects only the new AVD.
+  if ! offline; then a shell ifconfig eth0 down > "$tv_dir/ethernet.log" 2>&1 || true; fi
+  local net_attempt
+  for net_attempt in 1 2 3 4 5; do
+    if offline; then break; fi
+    sleep 2
+  done
+  if ! offline; then
+    record 'Cannot confirm airplane mode with no default guest network; no APK installed, no screen captured'
+    return 1
+  fi
+  record 'guest airplane mode enabled; no active default network'
 
   stage=install_exact_apks
   [[ -z "$(a shell pm path "$package" | tr -d '\r' || true)" ]]
@@ -148,15 +213,34 @@ run_tv() {
   a shell pidof "$package" >/dev/null
   record 'exact APK installation, TV launcher resolution and cold launch: pass'
 
-  stage=instrumentation
-  a shell am force-stop "$package"
-  timeout 120s "$adb_bin" -s "$serial" shell am instrument -w -r \
-    -e class tv.tingmu.shell.online.OnlineLauncherTest "$test_package/$runner" > "$tv_dir/instrument.log"
-  # am instrument can exit zero for a failed test; require a positive test count and no failure markers.
-  grep -Eq '^[[:space:]]*OK \([1-9][0-9]* tests?\)[[:space:]]*$' "$tv_dir/instrument.log"
-  if grep -Eq 'FAILURES|INSTRUMENTATION_(FAILED|ABORTED)' "$tv_dir/instrument.log"; then exit 1; fi
-  grep -Eo 'OK \([1-9][0-9]* tests?\)' "$tv_dir/instrument.log" | tee -a "$receipt"
-  record 'TV_SMOKE_STATUS=PASSED: Android TV emulator only (not physical TV, network, login or playback acceptance)'
+  stage=home_screenshot
+  cold_home_screenshot
+
+  local suites=(
+    tv.tingmu.shell.online.OnlineLauncherTest
+    tv.tingmu.shell.online.ui.OnlineHomeDeviceTest
+    tv.tingmu.shell.online.viewer.SiteWebViewIsolationDeviceTest
+  )
+  local class_name short class_log unsuccessful=0
+  for class_name in "${suites[@]}"; do
+    short="${class_name##*.}"
+    stage="instrumentation_$short"
+    class_log="$tv_dir/$short.log"
+    offline
+    a shell am force-stop "$package"
+    if timeout 120s "$adb_bin" -s "$serial" shell am instrument -w -r \
+      -e class "$class_name" "$test_package/$runner" > "$class_log" 2>&1 &&
+      python3 "$checker" suite "$class_log" "$class_name" > "$tv_dir/test-result.txt"; then
+      while IFS= read -r line; do record "$line"; done < "$tv_dir/test-result.txt"
+    else
+      record "INSTRUMENTATION_CLASS=FAILED $class_name (nonzero, incomplete or invalid test result)"
+      unsuccessful=1
+    fi
+  done
+  stage=instrumentation_results
+  (( unsuccessful == 0 ))
+  record 'TV_SMOKE_STATUS=COMPLETED: Android TV emulator only; see per-class passes and skips (not physical TV, network, login or playback acceptance)'
+
 }
 case "${1:-}" in
   prepare) prepare ;;
