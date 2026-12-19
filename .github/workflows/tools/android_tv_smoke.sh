@@ -67,6 +67,12 @@ prepare() {
     unavailable 'Android Emulator cannot use KVM on this runner'
   grep -Eiq 'KVM .* (installed and usable|is usable)' "$tv_dir/accel.log" ||
     unavailable 'Android Emulator did not confirm a usable KVM hypervisor'
+  # AOSP's TV Ethernet switch avoids mounting the virtual device when VirtioWifi is supported.
+  # Still demand positive in-guest proof below: support for the argument is not isolation proof.
+  timeout 15s "$emulator" -help-no-ethernet > "$tv_dir/emulator-help.log" 2>&1 ||
+    unavailable 'Android Emulator did not provide its supported options'
+  grep -Eiq 'Disable (the )?virtual Ethernet interface' "$tv_dir/emulator-help.log" ||
+    unavailable 'official Android Emulator build does not advertise the TV Ethernet isolation option'
   # Explicit TV display hardware profile; never substitute a handset profile or image.
   if ! timeout 30s "$cmdline/avdmanager" create avd --name "$avd" --package "$image" \
     --device tv_1080p </dev/null > "$tv_dir/avdmanager.log" 2>&1; then
@@ -82,10 +88,109 @@ prepare() {
 
 checker=.github/workflows/tools/tv_smoke_evidence.py
 
+airplane_state() { a shell cmd connectivity airplane-mode 2>/dev/null | tr -d '\r'; }
+
 offline() {
-  [[ "$(a shell cmd connectivity airplane-mode | tr -d '\r')" == enabled ]] &&
-    a shell dumpsys connectivity | tr -d '\r' > "$tv_dir/connectivity.txt" &&
-    grep -Eq '^[[:space:]]*Active default network: none[[:space:]]*$' "$tv_dir/connectivity.txt"
+  # Stream only fixed classifications out of Android diagnostics. No raw network state is
+  # retained, and "missing output" or a failed shell call can never establish isolation.
+  local mode state family
+  network_status=airplane_query_failed
+  mode=$(airplane_state) || return 1
+  network_status=airplane_not_enabled
+  [[ "$mode" == enabled ]] || return 1
+
+  network_status=connectivity_query_failed
+  state=$(a shell dumpsys -t 6 connectivity 2>/dev/null | awk '
+    { sub(/\r$/, ""); sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+    /^Active default network:/ {
+      defaults++
+      if ($0 == "Active default network: none") absent++
+    }
+    $0 == "Current Networks:" { sections++; inside=1; next }
+    inside && ($0 == "Status for known UIDs:" || $0 == "Network Requests:") {
+      done++; inside=0
+    }
+    inside && NF { connected++ }
+    END {
+      if (defaults != 1) print "default_state_unknown"
+      else if (absent != 1) print "default_network_present_or_unknown"
+      else if (sections != 1 || done != 1 || inside) print "network_agents_state_unknown"
+      else if (connected) print "network_agents_present"
+      else print "no_default_or_registered_networks"
+    }') || return 1
+  network_status="$state"
+  [[ "$state" == no_default_or_registered_networks ]] || return 1
+
+  for family in 4 6; do
+    network_status="ipv${family}_route_query_failed"
+    state=$(a shell ip -o "-$family" route show table all 2>/dev/null | awk '
+      {
+        sub(/\r$/, "")
+        if ($1 ~ /^(unicast|local|unreachable|blackhole|prohibit|throw|broadcast|multicast|anycast|nat)$/) {
+          type=$1
+          destination=$2
+        } else {
+          type="unicast"
+          destination=$1
+        }
+      }
+      !NF { next }
+      destination == "default" || destination == "0.0.0.0/0" || destination == "::/0" {
+        if (type == "unicast") defaults++
+        next
+      }
+      destination !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/ &&
+        destination !~ /^[[:xdigit:]:.]*:[[:xdigit:]:.]*(\/[0-9]+)?$/ { unknown++ }
+      END {
+        if (unknown) print "route_output_unknown"
+        else if (defaults) print "default_route_present"
+        else print "no_routable_default"
+      }') || return 1
+    network_status="ipv${family}_$state"
+    [[ "$state" == no_routable_default ]] || return 1
+  done
+  network_status=isolated
+}
+
+isolate_guest_network() {
+  local mode ready=0 attempt
+  # sys.boot_completed may precede readiness of the connectivity shell service.
+  for attempt in {1..8}; do
+    if mode=$(airplane_state) && [[ "$mode" == enabled || "$mode" == disabled ]]; then
+      ready=1
+      break
+    fi
+    sleep 2
+  done
+  if (( ! ready )); then
+    record 'GUEST_NETWORK_ISOLATION=FAILED reason=connectivity_service_not_ready no_apk_installed'
+    return 1
+  fi
+  if ! a shell cmd connectivity airplane-mode enable >/dev/null 2>&1; then
+    record 'GUEST_NETWORK_ISOLATION=FAILED reason=airplane_command_failed no_apk_installed'
+    return 1
+  fi
+  if [[ "$(a shell pm has-feature android.hardware.wifi 2>/dev/null | tr -d '\r')" == true ]] &&
+    ! a shell svc wifi disable >/dev/null 2>&1; then
+    record 'GUEST_NETWORK_ISOLATION=FAILED reason=wifi_disable_failed no_apk_installed'
+    return 1
+  fi
+  # A plain Android TV does not have a telephony service.
+  if [[ "$(a shell pm has-feature android.hardware.telephony 2>/dev/null | tr -d '\r')" == true ]] &&
+    ! a shell svc data disable >/dev/null 2>&1; then
+    record 'GUEST_NETWORK_ISOLATION=FAILED reason=cellular_disable_failed no_apk_installed'
+    return 1
+  fi
+  # Network teardown is asynchronous. Neither silence nor the startup flag waives these checks.
+  for attempt in {1..10}; do
+    if offline; then
+      record 'GUEST_NETWORK_ISOLATION=VERIFIED airplane_enabled no_default_or_registered_networks no_default_ipv4_ipv6_routes'
+      return 0
+    fi
+    sleep 2
+  done
+  record "GUEST_NETWORK_ISOLATION=FAILED reason=$network_status no_apk_installed"
+  return 1
 }
 
 cold_home_screenshot() {
@@ -197,7 +302,7 @@ start_tv_emulator() {
     rc=none
     # Both attempts cold-boot the same official image using freshly wiped guest userdata.
     "$emulator" "@$avd" -port 5554 -no-window -no-audio -no-boot-anim -no-metrics -no-snapshot \
-      -wipe-data -accel on -gpu swiftshader -cores 2 -memory 2048 > "$log" 2>&1 &
+      -wipe-data -no-ethernet -accel on -gpu swiftshader -cores 2 -memory 2048 > "$log" 2>&1 &
     emulator_pid=$!
     record "EMULATOR_STARTUP=ATTEMPT number=$attempt"
     while (( SECONDS < limit )); do
@@ -269,26 +374,7 @@ run_tv() {
   record "resolution=$(a shell wm size | tr -d '\r' | paste -sd ';')"
   # No test accounts, cookies, QR codes, playback or network acceptance belong in this smoke.
   stage=emulator_network_isolation
-  a shell cmd connectivity airplane-mode enable >/dev/null
-  if [[ "$(a shell pm has-feature android.hardware.wifi | tr -d '\r')" == true ]]; then
-    a shell svc wifi disable
-  fi
-  # Plain Android TV has no phone service. Do not call svc data on it.
-  if [[ "$(a shell pm has-feature android.hardware.telephony | tr -d '\r')" == true ]]; then
-    a shell svc data disable
-  fi
-  # Some TV images may keep Ethernet up in airplane mode. This affects only the new AVD.
-  if ! offline; then a shell ifconfig eth0 down > "$tv_dir/ethernet.log" 2>&1 || true; fi
-  local net_attempt
-  for net_attempt in 1 2 3 4 5; do
-    if offline; then break; fi
-    sleep 2
-  done
-  if ! offline; then
-    record 'Cannot confirm airplane mode with no default guest network; no APK installed, no screen captured'
-    return 1
-  fi
-  record 'guest airplane mode enabled; no active default network'
+  isolate_guest_network
 
   stage=install_exact_apks
   [[ -z "$(a shell pm path "$package" | tr -d '\r' || true)" ]]
@@ -323,7 +409,10 @@ run_tv() {
     short="${class_name##*.}"
     stage="instrumentation_$short"
     class_log="$tv_dir/$short.log"
-    offline
+    if ! offline; then
+      record "GUEST_NETWORK_ISOLATION=FAILED reason=$network_status before_instrumentation=$short"
+      return 1
+    fi
     a shell am force-stop "$package"
     if timeout 120s "$adb_bin" -s "$serial" shell am instrument -w -r \
       -e class "$class_name" "$test_package/$runner" > "$class_log" 2>&1 &&
