@@ -1,4 +1,5 @@
 """Validate AndroidJUnitRunner receipts and allow only sanitized cold HOME evidence."""
+from collections import Counter
 from pathlib import Path
 import re
 import struct
@@ -63,41 +64,101 @@ def write_public_png(path, target):
     raise ValueError()
 
 
-def parse_suite(log_path, expected_class):
-    """Machine statuses: 0=pass, -1/-2=error/failure, -3/-4=ignored/assumption."""
+def parse_suite_lines(lines, expected_class):
+    """Consume raw runner protocol, retaining only expected test identities and counts."""
     expected = 2 if expected_class == ISOLATION else STARTERS[expected_class]
-    raw = log_path.read_text(errors="replace")
-    require(not re.search(r"FAILURES!!!|INSTRUMENTATION_(?:FAILED|ABORTED)|^INSTRUMENTATION_STATUS: Error=", raw, re.M))
-    require(re.findall(r"^INSTRUMENTATION_CODE: (-?\d+)$", raw, re.M) == ["-1"])
+    counts = Counter()
     status = {}
     terminal = {}
     tests_started = set()
-    for line in raw.splitlines():
+    for line in lines:
+        line = line.rstrip("\r\n")
+        if line.startswith(("INSTRUMENTATION_FAILED", "INSTRUMENTATION_ABORTED",
+                            "INSTRUMENTATION_STATUS: Error=")):
+            counts["runner_abort"] += 1
+        if line.startswith("INSTRUMENTATION_RESULT: shortMsg="):
+            counts["short_result"] += 1
+        if "FAILURES!!!" in line:
+            counts["runner_failure_summary"] += 1
+        if line.startswith("INSTRUMENTATION_CODE:"):
+            counts["final_markers"] += 1
+            if line == "INSTRUMENTATION_CODE: -1":
+                counts["final_ok"] += 1
         match = re.fullmatch(r"INSTRUMENTATION_STATUS: (class|test|numtests)=(.+)", line)
         if match:
             key, value = match.groups()
-            status[key] = value
+            status[key] = value if len(value) <= 160 else None
             continue
-        match = re.fullmatch(r"INSTRUMENTATION_STATUS_CODE: (-?\d+)", line)
+        if line.startswith("INSTRUMENTATION_STATUS: stack="):
+            # -2 alone does not tell assertion from test/setup exception.
+            status["assertion"] = bool(re.match(
+                r"^INSTRUMENTATION_STATUS: stack=(?:java\.lang\.AssertionError|"
+                r"junit\.framework\.(?:AssertionFailedError|ComparisonFailure)|"
+                r"org\.junit\.ComparisonFailure)(?::|$)", line))
+            continue
+        if not line.startswith("INSTRUMENTATION_STATUS_CODE:"):
+            continue
+        match = re.fullmatch(r"INSTRUMENTATION_STATUS_CODE: (-?\d{1,3})", line)
         if not match:
+            counts["protocol_errors"] += 1
+            status.clear()
             continue
         code = int(match[1])
-        require(status.get("class") == expected_class and status.get("numtests") == str(expected))
-        name = status.get("test", "")
-        require(re.fullmatch(r"[a-z][a-zA-Z0-9]*", name) is not None)
-        if code == 1:
-            require(name not in tests_started and name not in terminal)
-            tests_started.add(name)
+        name = status.get("test") or ""
+        if (status.get("class") != expected_class or status.get("numtests") != str(expected)
+                or re.fullmatch(r"[a-z][a-zA-Z0-9]*", name) is None):
+            counts["protocol_errors"] += 1
+        elif code == 1:
+            if name in tests_started or name in terminal or len(tests_started) >= expected:
+                counts["protocol_errors"] += 1
+            else:
+                tests_started.add(name)
+        elif code in (0, -1, -2, -3, -4):
+            if code == -2:
+                counts["assertions" if status.get("assertion") else "test_failures"] += 1
+            elif code == -1:
+                counts["runner_test_errors"] += 1
+            elif code == -3:
+                counts["ignored"] += 1
+            if name not in tests_started or name in terminal:
+                counts["protocol_errors"] += 1
+            else:
+                terminal[name] = code
         else:
-            require(code in (0, -4) and name in tests_started and name not in terminal)
-            terminal[name] = code
+            counts["protocol_errors"] += 1
         status.clear()
 
-    require(len(terminal) == expected and set(terminal) == tests_started)
-    if expected_class == ISOLATION:
-        require(set(terminal) == {ISOLATION_BIND, ISOLATION_LOCK} and set(terminal.values()) == {0, -4})
-    else:
-        require(set(terminal.values()) == {0})
+    reason = "verified"
+    if counts["runner_abort"] or counts["short_result"]:
+        reason = "runner_abort_or_short_result"
+    elif counts["assertions"]:
+        reason = "junit_reported_assertion"
+    elif counts["test_failures"] or counts["runner_failure_summary"]:
+        reason = "junit_failure_without_assertion_evidence"
+    elif counts["runner_test_errors"]:
+        reason = "runner_test_error"
+    elif counts["protocol_errors"] or counts["final_markers"] > 1:
+        reason = "protocol_mismatch"
+    elif not counts["final_markers"]:
+        reason = "runner_completion_missing"
+    elif counts["final_ok"] != 1:
+        reason = "runner_non_success_completion"
+    elif len(terminal) != expected or set(terminal) != tests_started:
+        reason = "test_receipt_incomplete"
+    elif expected_class == ISOLATION:
+        if set(terminal) != {ISOLATION_BIND, ISOLATION_LOCK} or set(terminal.values()) != {0, -4}:
+            reason = "unexpected_isolation_test_results"
+    elif set(terminal.values()) != {0}:
+        reason = "unexpected_non_pass_test_results"
+
+    print(f"INSTRUMENTATION_REPORT protocol={reason} expected={expected} "
+          f"started={len(tests_started)} finished={len(terminal)} passed={sum(v == 0 for v in terminal.values())} "
+          f"assertions={counts['assertions']} other_junit_failures={counts['test_failures']} "
+          f"runner_errors={counts['runner_test_errors']} ignored={counts['ignored']} "
+          f"assumptions={sum(v == -4 for v in terminal.values())} runner_final_markers={counts['final_markers']} "
+          f"protocol_errors={counts['protocol_errors']}")
+    if reason != "verified":
+        return False
     for name, code in sorted(terminal.items()):
         print(f"{expected_class}#{name} {'PASS' if code == 0 else 'SKIP (JUnit assumption not met)'}")
     if expected_class == ISOLATION:
@@ -105,6 +166,12 @@ def parse_suite(log_path, expected_class):
             print("WEBVIEW_ISOLATION=PASSED (installed provider; no network or site sign-in)")
         else:
             print("WEBVIEW_ISOLATION=SKIPPED (unsupported provider; both sites passed the separate fail-closed test)")
+    return True
+
+
+def parse_suite(log_path, expected_class):
+    with log_path.open(errors="replace") as lines:
+        require(parse_suite_lines(lines, expected_class))
 
 
 if __name__ == "__main__":
@@ -117,6 +184,9 @@ if __name__ == "__main__":
                 write_public_png(Path(source), Path(target))
             case "suite", [source, expected_class]:
                 parse_suite(Path(source), expected_class)
+            case "suite-stdin", [expected_class]:
+                sys.stdin.reconfigure(errors="replace")
+                require(parse_suite_lines(sys.stdin, expected_class))
             case _:
                 raise ValueError()
     except (ValueError, KeyError, OSError, ET.ParseError, struct.error):

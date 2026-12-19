@@ -102,31 +102,66 @@ host_namespace_identity() {
   ' /proc/self/status
 }
 
+attest_owned_emulator_process() {
+  local proc="/proc/$emulator_pid" stat state netns
+  host_egress_reason=owned_emulator_child_missing
+  [[ -d "$proc" ]] || return 1
+  host_egress_reason=owned_emulator_stat_unreadable
+  if ! stat=$(cat "$proc/stat" 2>/dev/null); then
+    if [[ ! -d "$proc" ]]; then host_egress_reason=owned_emulator_child_missing; fi
+    return 1
+  fi
+  # /proc/PID/stat wraps the command in parentheses; only extract the one-letter state.
+  state="${stat##*) }"
+  state="${state%% *}"
+  case "$state" in
+    Z) host_egress_reason=owned_emulator_child_zombie; return 1 ;;
+    X|x) host_egress_reason=owned_emulator_child_dead; return 1 ;;
+    R|S|D|T|t|I|W|P) ;;
+    *) host_egress_reason=owned_emulator_stat_unrecognized; return 1 ;;
+  esac
+  host_egress_reason=owned_emulator_child_unavailable
+  kill -0 "$emulator_pid" 2>/dev/null || return 1
+  host_egress_reason=owned_emulator_namespace_unreadable
+  if ! netns=$(readlink "$proc/ns/net" 2>/dev/null); then
+    if [[ ! -d "$proc" ]]; then host_egress_reason=owned_emulator_child_missing; fi
+    return 1
+  fi
+  host_egress_reason=owned_emulator_namespace_mismatch
+  [[ "$netns" == "$TV_EXPECTED_NETNS" ]]
+}
+
 verify_no_host_egress() {
   # This is the *Linux host namespace* where the unprivileged emulator and adb run.
-  # No non-loopback links and no routes except Linux's own local loopback entries.
+  # The same loopback/local-only requirements apply, with fixed reason codes on failure.
+  host_egress_reason=host_identity_or_privileges_unverified
   host_namespace_identity || return 1
-  local family
-  if [[ -n "${emulator_pid:-}" ]]; then
-    [[ "$(readlink "/proc/$emulator_pid/ns/net" 2>/dev/null)" == "$TV_EXPECTED_NETNS" ]] || return 1
-  fi
-  /usr/sbin/ip -o link show 2>/dev/null | awk '
+  local family verdict
+  if [[ -n "${emulator_pid:-}" ]]; then attest_owned_emulator_process || return 1; fi
+  host_egress_reason=host_link_query_failed
+  verdict=$(/usr/sbin/ip -o link show 2>/dev/null | awk '
     NF {
       entries++
       if ($2 == "lo:" && $3 ~ /<[^>]*LOOPBACK[^>]*>/ &&
           $3 ~ /[<,]UP[,>]/) loopback++
     }
-    END { exit !(entries == 1 && loopback == 1) }
-  ' || return 1
+    END { print (entries == 1 && loopback == 1) ? "ok" : "host_links_not_loopback_only" }
+  ') || return 1
+  host_egress_reason="$verdict"
+  [[ "$verdict" == ok ]] || return 1
   for family in 4 6; do
-    /usr/sbin/ip -o "-$family" route show table all 2>/dev/null | awk '
+    host_egress_reason="host_ipv${family}_route_query_failed"
+    verdict=$(/usr/sbin/ip -o "-$family" route show table all 2>/dev/null | awk '
       !NF { next }
       ($1 == "local" || $1 == "broadcast") &&
         $2 ~ /^(127[.]|::1([/]|$))/ && $3 == "dev" && $4 == "lo" { next }
       { unexpected++ }
-      END { exit (unexpected != 0) }
-    ' || return 1
+      END { print unexpected ? "unexpected_routes" : "ok" }
+    ') || return 1
+    host_egress_reason="host_ipv${family}_$verdict"
+    [[ "$verdict" == ok ]] || return 1
   done
+  host_egress_reason=verified
 }
 
 shutdown_namespace() {
@@ -203,8 +238,10 @@ offline() {
   # Stream only fixed classifications out of Android diagnostics. No raw network state is
   # retained, and "missing output" or a failed shell call can never establish isolation.
   local mode state family
-  network_status=host_egress_not_verified
-  verify_no_host_egress || return 1
+  if ! verify_no_host_egress; then
+    network_status="$host_egress_reason"
+    return 1
+  fi
   network_status=airplane_query_failed
   if ! mode=$(airplane_state); then
     if grep -Fxq 'disabled' <<< "$mode"; then network_status=airplane_not_enabled; fi
@@ -277,15 +314,27 @@ offline() {
 }
 
 verify_owned_tv_emulator() {
-  if [[ ! "${emulator_pid:-}" =~ ^[1-9][0-9]*$ ]] ||
-     ! kill -0 "$emulator_pid" 2>/dev/null; then
-    network_status=owned_emulator_child_unavailable
+  if [[ ! "${emulator_pid:-}" =~ ^[1-9][0-9]*$ ]]; then
+    network_status=owned_emulator_pid_unavailable
     return 1
   fi
   if ! verify_no_host_egress; then
-    network_status=owned_emulator_or_host_isolation_unverified
+    network_status="$host_egress_reason"
     return 1
   fi
+}
+
+record_runtime_attestation_loss() {
+  local observed="$1" code=0
+  record "EMULATOR_RUNTIME_ATTESTATION=FAILED reason=$observed"
+  # wait is safe here only once /proc proved this owned child is absent or dead.
+  case "$observed" in
+    owned_emulator_child_missing|owned_emulator_child_zombie|owned_emulator_child_dead)
+      wait "$emulator_pid" 2>/dev/null || code=$?
+      record "EMULATOR_CHILD_WAIT_STATUS=$code"
+      emulator_pid=
+      ;;
+  esac
 }
 
 offline_before_instrumentation() {
@@ -643,7 +692,7 @@ run_tv() {
   }
   trap finish EXIT
   if ! verify_no_host_egress; then
-    record 'HOST_EGRESS_ISOLATION=FAILED reason=independent_attestation_refused no_apk_installed'
+    record "HOST_EGRESS_ISOLATION=FAILED reason=$host_egress_reason no_apk_installed"
     return 1
   fi
   record 'HOST_EGRESS_ISOLATION=VERIFIED dedicated_loopback_only no_nonloopback_routes'
@@ -685,25 +734,53 @@ run_tv() {
     tv.tingmu.shell.online.ui.OnlineHomeDeviceTest
     tv.tingmu.shell.online.viewer.SiteWebViewIsolationDeviceTest
   )
-  local class_name short class_log unsuccessful=0
+  local class_name short unsuccessful=0 transport adb_outcome
+  local -a attempt_rc
+  local receipt_fragment="$tv_dir/test-result.txt"
   for class_name in "${suites[@]}"; do
     short="${class_name##*.}"
     stage="instrumentation_$short"
-    class_log="$tv_dir/$short.log"
     if ! offline_before_instrumentation; then
       record "GUEST_NETWORK_ISOLATION=FAILED reason=$network_status before_instrumentation=$short"
+      if ! verify_owned_tv_emulator; then record_runtime_attestation_loss "$network_status"; fi
       return 1
     fi
-    a shell am force-stop "$package"
+    if ! a shell am force-stop "$package" >/dev/null 2>&1; then
+      record "INSTRUMENTATION_CLASS=FAILED $class_name phase=force_stop"
+      if ! verify_owned_tv_emulator; then record_runtime_attestation_loss "$network_status"; fi
+      return 1
+    fi
+    record "INSTRUMENTATION_CLASS=START $class_name"
+    # Raw runner stdout/stderr flows directly to a whitelist parser, never to disk
+    # or GitHub logs. Only its sanitized summary and the two exit statuses survive.
     if timeout 120s "$adb_bin" -s "$serial" shell am instrument -w -r \
-      -e class "$class_name" "$test_package/$runner" > "$class_log" 2>&1 &&
-      python3 "$checker" suite "$class_log" "$class_name" > "$tv_dir/test-result.txt"; then
-      while IFS= read -r line; do record "$line"; done < "$tv_dir/test-result.txt"
+      -e class "$class_name" "$test_package/$runner" 2>&1 |
+      python3 "$checker" suite-stdin "$class_name" > "$receipt_fragment" 2>/dev/null; then
+      while IFS= read -r line; do record "$line"; done < "$receipt_fragment"
     else
-      record "INSTRUMENTATION_CLASS=FAILED $class_name (nonzero, incomplete or invalid test result)"
+      attempt_rc=("${PIPESTATUS[@]}")
+      case "${attempt_rc[0]}" in
+        0) adb_outcome=command_ok ;;
+        124) adb_outcome=command_deadline ;;
+        *) adb_outcome=command_nonzero ;;
+      esac
+      record "INSTRUMENTATION_CLASS=FAILED $class_name adb=$adb_outcome adb_exit=${attempt_rc[0]} parser_exit=${attempt_rc[1]}"
+      # A nonzero adb exit may accompany a complete-looking JUnit report. Never
+      # release the per-test PASS lines unless both pipeline commands succeeded.
+      while IFS= read -r line; do
+        if [[ "$line" == "INSTRUMENTATION_REPORT "* ]]; then record "$line"; fi
+      done < "$receipt_fragment"
+      if ! verify_owned_tv_emulator; then record_runtime_attestation_loss "$network_status"; return 1; fi
+      if [[ "$(timeout 4s "$adb_bin" -s "$serial" get-state 2>/dev/null || true)" == device ]]; then
+        transport=device_after_failure
+      else
+        transport=unavailable_after_failure
+      fi
+      record "EMULATOR_RUNTIME_ATTESTATION=VERIFIED adb=$transport"
       unsuccessful=1
     fi
   done
+
   stage=instrumentation_results
   (( unsuccessful == 0 ))
   record 'TV_GUEST_TESTS=COMPLETED; final smoke result follows host namespace cleanup'
