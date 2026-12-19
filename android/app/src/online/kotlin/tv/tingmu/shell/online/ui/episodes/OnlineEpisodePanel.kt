@@ -20,11 +20,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -79,6 +83,7 @@ private sealed interface PanelFocus {
  * TV detail/picker design only. Make [index] null until verified metadata exists. A null
  * [onEpisodeChosen] renders a read-only list. Explicit confirmation returns the exact
  * index instance from which the number was presented, never a URL or an authorization.
+ * A click only dispatches for the still-current render and actually focused episode.
  * The owner must revalidate the index identity, authorization and episode availability.
  * The dialog leaves the caller's original focus tree in its own window on dismiss.
  */
@@ -91,8 +96,15 @@ fun OnlineEpisodePanel(
     onDismiss: () -> Unit,
 ) {
     val drawer = placement == EpisodePanelPlacement.DRAWER
+    val dispatch = remember { EpisodeDispatchGuard() }
+    val latestDismiss by rememberUpdatedState(onDismiss)
+    val dismiss: () -> Unit = {
+        dispatch.clear()
+        latestDismiss()
+    }
+    DisposableEffect(dispatch) { onDispose { dispatch.clear() } }
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
     ) {
         BoxWithConstraints(
@@ -108,7 +120,7 @@ fun OnlineEpisodePanel(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = u.d(28), vertical = u.d(24)),
             ) {
-                EpisodeBody(index, drawer, u, highlightedEpisode, onEpisodeChosen, onDismiss)
+                EpisodeBody(index, drawer, u, highlightedEpisode, onEpisodeChosen, dismiss, dispatch)
             }
         }
     }
@@ -123,6 +135,7 @@ private fun EpisodeBody(
     highlighted: EpisodeNumber?,
     onEpisodeChosen: ((VerifiedEpisodeIndex, EpisodeNumber) -> Unit)?,
     onDismiss: () -> Unit,
+    dispatch: EpisodeDispatchGuard,
 ) {
     val groups = index?.groups.orEmpty()
     val chooseEnabled = index != null && onEpisodeChosen != null
@@ -135,15 +148,22 @@ private fun EpisodeBody(
     }
     var activeGroup by remember(index, highlighted) { mutableIntStateOf(start) }
     var requested by remember(index, highlighted, chooseEnabled) { mutableStateOf<PanelFocus?>(initial) }
-    val current = groups.getOrNull(activeGroup)?.numbers.orEmpty()
+    val renderedGroup = activeGroup
+    val render = remember(index, renderedGroup, chooseEnabled) {
+        EpisodeGroupRender(index, renderedGroup, chooseEnabled)
+    }
+    val latestChoose by rememberUpdatedState(onEpisodeChosen)
+    val current = groups.getOrNull(renderedGroup)?.numbers.orEmpty()
+    SideEffect { dispatch.publish(render) }
     val close = remember { FocusRequester() }
     val chips = remember(groups) { groups.map { FocusRequester() } }
-    val grid = remember(current) { current.associateWith { FocusRequester() } }
+    val grid = remember(render, current) { current.associateWith { FocusRequester() } }
     val keyboard = LocalInputModeManager.current
-    val focusedWindow = LocalWindowInfo.current.isWindowFocused
+    val window = LocalWindowInfo.current
+    val focusedWindow = window.isWindowFocused
     var laidOut by remember { mutableStateOf(false) }
 
-    LaunchedEffect(focusedWindow, laidOut, activeGroup, requested) {
+    LaunchedEffect(focusedWindow, laidOut, render, requested) {
         val target = requested ?: return@LaunchedEffect
         if (!focusedWindow || !laidOut) return@LaunchedEffect
         keyboard.requestInputMode(InputMode.Keyboard)
@@ -173,7 +193,7 @@ private fun EpisodeBody(
         }
         EpisodeText(title, u.d(22), Modifier.weight(1f), bold = true)
         PanelButton("×", u, Modifier.size(u.d(43), u.d(38))
-            .neighbors(close, down = chips.getOrNull(activeGroup))
+            .neighbors(close, down = chips.getOrNull(renderedGroup))
             .testTag("episode-close").semantics { contentDescription = "关闭选集" },
             Color(0xFF252630), onClick = onDismiss)
     }
@@ -198,59 +218,73 @@ private fun EpisodeBody(
     Row(Modifier.fillMaxWidth().padding(top = u.d(18)).horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(u.d(10))) {
         groups.forEachIndexed { i, group ->
-            val isActive = i == activeGroup
+            val isActive = i == renderedGroup
             PanelButton(group.label, u,
                 Modifier.size(u.d(77), u.d(34)).neighbors(
                     chips[i], chips.getOrNull(i - 1), chips.getOrNull(i + 1), close, first
                 ).testTag("episode-group-${group.first}"),
                 fill = if (isActive) accent else Color(0xFF252630),
                 ink = if (isActive) Color(0xFF190D14) else Ink,
-                pill = true, onClick = { activeGroup = i },
+                pill = true, onClick = {
+                    if (i != renderedGroup && dispatch.leave(render)) activeGroup = i
+                },
             )
         }
     }
     val columns = if (drawer) 5 else 10
     val cellWidth = if (drawer) 78 else 72
     val cellHeight = if (drawer) 52 else 46
-    Column(Modifier.padding(top = u.d(16)), verticalArrangement = Arrangement.spacedBy(u.d(10))) {
-        current.chunked(columns).forEachIndexed { row, items ->
-            Row(horizontalArrangement = Arrangement.spacedBy(u.d(10))) {
-                items.forEachIndexed { col, number ->
-                    val i = row * columns + col
-                    val down = (i + columns).takeIf { (row + 1) * columns < current.size }
-                        ?.coerceAtMost(current.lastIndex)
-                    val previous = grid[current.getOrNull(i - 1)] // sequential across row wraps
-                    val marked = highlighted == number
-                    PanelButton(
-                        number.value.toString(), u,
-                        Modifier.size(u.d(cellWidth), u.d(cellHeight))
-                            .neighbors(
-                                grid.getValue(number), previous, grid[current.getOrNull(i + 1)],
-                                grid[current.getOrNull(i - columns)] ?: chips[activeGroup], grid[current.getOrNull(down ?: -1)],
-                            ).testTag("episode-number-${number.value}")
-                            .semantics { contentDescription = "第 ${number.value} 集" }
-                            .onPreviewKeyEvent { key ->
-                                if (!chooseEnabled || key.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                // Before the new group's nodes are placed, a held key may still be
-                                // dispatched to the old one. Consume, but do not skip another group.
-                                if (groups.getOrNull(activeGroup)?.numbers?.getOrNull(i) != number) {
-                                    return@onPreviewKeyEvent key.key == Key.DirectionLeft || key.key == Key.DirectionRight
+    // New index with the same displayed numbers still needs new nodes and a fresh
+    // focus event; the previous render's settled focus must not carry over.
+    key(render) {
+        Column(Modifier.padding(top = u.d(16)), verticalArrangement = Arrangement.spacedBy(u.d(10))) {
+            current.chunked(columns).forEachIndexed { row, items ->
+                Row(horizontalArrangement = Arrangement.spacedBy(u.d(10))) {
+                    items.forEachIndexed { col, number ->
+                        val i = row * columns + col
+                        val down = (i + columns).takeIf { (row + 1) * columns < current.size }
+                            ?.coerceAtMost(current.lastIndex)
+                        val previous = grid[current.getOrNull(i - 1)] // sequential across row wraps
+                        val marked = highlighted == number
+                        PanelButton(
+                            number.value.toString(), u,
+                            Modifier.size(u.d(cellWidth), u.d(cellHeight))
+                                .neighbors(
+                                    grid.getValue(number), previous, grid[current.getOrNull(i + 1)],
+                                    grid[current.getOrNull(i - columns)] ?: chips[renderedGroup], grid[current.getOrNull(down ?: -1)],
+                                ).testTag("episode-number-${number.value}")
+                                .semantics { contentDescription = "第 ${number.value} 集" }
+                                .onFocusChanged { dispatch.focus(render, number, it.isFocused) }
+                                .onPreviewKeyEvent { key ->
+                                    if (!chooseEnabled || key.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    // Before the new group's nodes are placed, a held key may still be
+                                    // dispatched to the old one. Consume, but do not skip another group.
+                                    if (groups.getOrNull(activeGroup)?.numbers?.getOrNull(i) != number) {
+                                        return@onPreviewKeyEvent key.key == Key.DirectionLeft || key.key == Key.DirectionRight
+                                    }
+                                    val forward = when (key.key) {
+                                        Key.DirectionLeft -> false
+                                        Key.DirectionRight -> true
+                                        else -> return@onPreviewKeyEvent false
+                                    }
+                                    val next = groups.edgeNeighbor(renderedGroup, i, forward)
+                                        ?: return@onPreviewKeyEvent false
+                                    if (dispatch.accepts(render, number) && dispatch.leave(render)) {
+                                        activeGroup = renderedGroup + if (forward) 1 else -1
+                                        requested = PanelFocus.Episode(next)
+                                    }
+                                    true
+                                },
+                            fill = if (marked) accent else Color(0xFF2B2D37),
+                            ink = if (marked) Color(0xFF190D14) else Ink,
+                            enabled = chooseEnabled, onClick = {
+                                val verified = render.index
+                                if (verified != null && window.isWindowFocused && dispatch.accepts(render, number)) {
+                                    latestChoose?.invoke(verified, number)
                                 }
-                                val forward = when (key.key) {
-                                    Key.DirectionLeft -> false
-                                    Key.DirectionRight -> true
-                                    else -> return@onPreviewKeyEvent false
-                                }
-                                val next = groups.edgeNeighbor(activeGroup, i, forward)
-                                    ?: return@onPreviewKeyEvent false
-                                activeGroup += if (forward) 1 else -1
-                                requested = PanelFocus.Episode(next)
-                                true
                             },
-                        fill = if (marked) accent else Color(0xFF2B2D37),
-                        ink = if (marked) Color(0xFF190D14) else Ink,
-                        enabled = chooseEnabled, onClick = { if (index != null) onEpisodeChosen?.invoke(index, number) },
-                    )
+                        )
+                    }
                 }
             }
         }

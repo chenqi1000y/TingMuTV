@@ -69,3 +69,45 @@ internal fun List<EpisodeGroup>.edgeNeighbor(groupIndex: Int, itemIndex: Int, fo
     else if (!forward && itemIndex == 0) getOrNull(groupIndex - 1)?.numbers?.lastOrNull()
     else null
 }
+
+/** A reference-identity token for one rendered group. Never store or restore this token. */
+internal class EpisodeGroupRender(
+    val index: VerifiedEpisodeIndex?,
+    private val group: Int,
+    private val chooseEnabled: Boolean,
+) {
+    fun hasSelectable(number: EpisodeNumber): Boolean =
+        chooseEnabled && index?.groups?.getOrNull(group)?.numbers?.contains(number) == true
+}
+
+/** Main/UI-thread only. Moving groups invalidates the old UI synchronously, before it recomposes. */
+internal class EpisodeDispatchGuard {
+    private var current: EpisodeGroupRender? = null
+    private var focused: EpisodeNumber? = null
+
+    fun publish(render: EpisodeGroupRender) {
+        if (current === render) return
+        current = render
+        focused = null
+    }
+
+    fun clear() {
+        current = null
+        focused = null
+    }
+
+    fun leave(render: EpisodeGroupRender): Boolean {
+        if (current !== render) return false
+        clear()
+        return true
+    }
+
+    fun focus(render: EpisodeGroupRender, number: EpisodeNumber, isFocused: Boolean) {
+        if (current !== render || !render.hasSelectable(number)) return
+        if (isFocused) focused = number
+        else if (focused == number) focused = null
+    }
+
+    fun accepts(render: EpisodeGroupRender, number: EpisodeNumber): Boolean =
+        current === render && focused == number && render.hasSelectable(number)
+}

@@ -42,4 +42,57 @@ class EpisodeIndexTest {
         assertNull(groups.edgeNeighbor(2, 0, forward = true))
         assertNull(groups.edgeNeighbor(0, 0, forward = false))
     }
+    @Test fun rapidBoundaryThenConfirmCannotDispatchOldOrNotYetFocusedEpisode() {
+        val index = requireNotNull(index(listOf(30, 31)))
+        val before = EpisodeGroupRender(index, 0, chooseEnabled = true)
+        val after = EpisodeGroupRender(index, 1, chooseEnabled = true)
+        val (thirty, thirtyOne) = listOf(30, 31).map(::EpisodeNumber)
+        val guard = EpisodeDispatchGuard()
+
+        guard.publish(before)
+        guard.focus(before, thirty, isFocused = true)
+        assertTrue(guard.accepts(before, thirty))
+        assertTrue(guard.leave(before))
+        // Confirm hit old node before recomposition, followed by a late old focus event.
+        assertFalse(guard.accepts(before, thirty))
+        guard.focus(before, thirty, isFocused = true)
+        guard.publish(after)
+        assertFalse(guard.accepts(before, thirty))
+        assertFalse(guard.accepts(after, thirtyOne))
+
+        guard.focus(after, thirtyOne, isFocused = true)
+        assertTrue(guard.accepts(after, thirtyOne))
+        guard.focus(before, thirty, isFocused = false)
+        assertTrue(guard.accepts(after, thirtyOne))
+        guard.clear()
+        assertFalse(guard.accepts(after, thirtyOne))
+    }
+
+    @Test fun exactMetadataInstanceAndCapabilityMustStillBeCurrent() {
+        val first = requireNotNull(index(listOf(1)))
+        val equivalentNewSnapshot = requireNotNull(index(listOf(1)))
+        val number = EpisodeNumber(1)
+        val old = EpisodeGroupRender(first, 0, chooseEnabled = true)
+        val new = EpisodeGroupRender(equivalentNewSnapshot, 0, chooseEnabled = true)
+        val readOnly = EpisodeGroupRender(equivalentNewSnapshot, 0, chooseEnabled = false)
+        val noSource = EpisodeGroupRender(null, 0, chooseEnabled = true)
+        val guard = EpisodeDispatchGuard()
+
+        guard.publish(old)
+        guard.focus(old, number, isFocused = true)
+        assertTrue(guard.accepts(old, number))
+        guard.publish(new)
+        guard.focus(old, number, isFocused = true)
+        assertFalse(guard.accepts(old, number))
+        assertFalse(guard.accepts(new, number))
+        guard.focus(new, number, isFocused = true)
+        assertTrue(guard.accepts(new, number))
+        guard.publish(readOnly)
+        guard.focus(readOnly, number, isFocused = true)
+        assertFalse(guard.accepts(readOnly, number))
+        guard.publish(noSource)
+        guard.focus(noSource, number, isFocused = true)
+        assertFalse(guard.accepts(noSource, number))
+    }
+
 }

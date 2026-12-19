@@ -22,6 +22,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import tv.tingmu.shell.PlatformId
@@ -67,9 +68,18 @@ class OnlineEpisodePanelDeviceTest {
         screen.onNodeWithTag("open-picker").assertIsFocused()
         key(KeyEvent.KEYCODE_DPAD_CENTER)
         screen.onNodeWithTag("episode-number-30").assertIsFocused()
-        key(KeyEvent.KEYCODE_DPAD_RIGHT)
+        // No wait/Compose-idle between Right and confirmation at the group boundary.
+        // Depending on frame timing the fresh group may accept 31 or still be unsettled,
+        // but the old group's 30 must never dispatch.
+        val device = InstrumentationRegistry.getInstrumentation()
+        device.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+        device.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
         screen.onNodeWithTag("episode-number-31").assertIsFocused()
         screen.onNodeWithTag("episode-number-32").assertDoesNotExist()
+        screen.runOnIdle {
+            assertTrue(picked.all { (index, episode) -> index === scenario && episode == EpisodeNumber(31) })
+            picked.clear()
+        }
         key(KeyEvent.KEYCODE_DPAD_CENTER)
         screen.runOnIdle {
             assertEquals(EpisodeNumber(31), picked.single().second)
