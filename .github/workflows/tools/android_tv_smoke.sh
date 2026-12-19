@@ -206,16 +206,20 @@ offline() {
   network_status=host_egress_not_verified
   verify_no_host_egress || return 1
   network_status=airplane_query_failed
-  mode=$(airplane_state) || return 1
+  if ! mode=$(airplane_state); then
+    if grep -Fxq 'disabled' <<< "$mode"; then network_status=airplane_not_enabled; fi
+    return 1
+  fi
   network_status=airplane_not_enabled
   [[ "$mode" == enabled ]] || return 1
 
   network_status=connectivity_query_failed
-  state=$(a shell dumpsys -t 6 connectivity 2>/dev/null | awk '
+  if ! state=$(a shell dumpsys -t 6 connectivity 2>/dev/null | awk '
     { sub(/\r$/, ""); sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
     /^Active default network:/ {
       defaults++
       if ($0 == "Active default network: none") absent++
+      else default_observed++
     }
     $0 == "Current Networks:" { sections++; inside=1; next }
     inside && ($0 == "Status for known UIDs:" || $0 == "Network Requests:") {
@@ -223,18 +227,23 @@ offline() {
     }
     inside && NF { connected++ }
     END {
-      if (defaults != 1) print "default_state_unknown"
-      else if (absent != 1) print "default_network_present_or_unknown"
-      else if (sections != 1 || done != 1 || inside) print "network_agents_state_unknown"
+      if (default_observed) print "default_network_present_or_unknown"
       else if (connected) print "network_agents_present"
+      else if (defaults != 1 || absent != 1) print "default_state_unknown"
+      else if (sections != 1 || done != 1 || inside) print "network_agents_state_unknown"
       else print "no_default_or_registered_networks"
-    }') || return 1
+    }'); then
+    case "$state" in
+      default_network_present_or_unknown|network_agents_present) network_status="$state" ;;
+    esac
+    return 1
+  fi
   network_status="$state"
   [[ "$state" == no_default_or_registered_networks ]] || return 1
 
   for family in 4 6; do
     network_status="ipv${family}_route_query_failed"
-    state=$(a shell ip -o "-$family" route show table all 2>/dev/null | awk '
+    if ! state=$(a shell ip -o "-$family" route show table all 2>/dev/null | awk '
       {
         sub(/\r$/, "")
         if ($1 ~ /^(unicast|local|unreachable|blackhole|prohibit|throw|broadcast|multicast|anycast|nat)$/) {
@@ -256,12 +265,62 @@ offline() {
         if (unknown) print "route_output_unknown"
         else if (defaults) print "default_route_present"
         else print "no_routable_default"
-      }') || return 1
+      }'); then
+      if [[ "$state" == default_route_present ]]; then network_status="ipv${family}_read_failed_with_default"; fi
+      return 1
+    fi
     network_status="ipv${family}_$state"
     case "$state" in no_routable_default|default_route_present) ;; *) return 1;; esac
     if [[ "$family" == 4 ]]; then guest_ipv4="$state"; else guest_ipv6="$state"; fi
   done
   network_status=isolated
+}
+
+verify_owned_tv_emulator() {
+  if [[ ! "${emulator_pid:-}" =~ ^[1-9][0-9]*$ ]] ||
+     ! kill -0 "$emulator_pid" 2>/dev/null; then
+    network_status=owned_emulator_child_unavailable
+    return 1
+  fi
+  if ! verify_no_host_egress; then
+    network_status=owned_emulator_or_host_isolation_unverified
+    return 1
+  fi
+}
+
+offline_before_instrumentation() {
+  local attempt transport
+  for attempt in 1 2; do
+    verify_owned_tv_emulator || return 1
+    if offline; then
+      verify_owned_tv_emulator || return 1
+      if (( attempt == 2 )); then
+        record 'GUEST_NETWORK_READ_RETRY=RECOVERED full_isolation_reverified'
+      fi
+      return 0
+    fi
+    # Retry a failed read once, not a successful query with unknown state, disabled
+    # airplane mode, or any substantive report of a registered/default network.
+    case "$network_status" in
+      airplane_query_failed|connectivity_query_failed|ipv4_route_query_failed|ipv6_route_query_failed) ;;
+      *) return 1 ;;
+    esac
+    verify_owned_tv_emulator || return 1
+    # An adb state observed *after* a failure is diagnostic only; it cannot prove
+    # why the original command failed and can never establish guest isolation.
+    if [[ "$(timeout 4s "$adb_bin" -s "$serial" get-state 2>/dev/null || true)" == device ]]; then
+      transport=device_after_failed_read
+    else
+      transport=unavailable_after_failed_read
+    fi
+    if (( attempt == 2 )); then
+      record "GUEST_NETWORK_READ_RETRY=EXHAUSTED reason=$network_status adb=$transport"
+      return 1
+    fi
+    record "GUEST_NETWORK_READ_RETRY=PENDING reason=$network_status adb=$transport next_attempt=2"
+    sleep 2
+  done
+  return 1
 }
 
 isolate_guest_network() {
@@ -631,7 +690,7 @@ run_tv() {
     short="${class_name##*.}"
     stage="instrumentation_$short"
     class_log="$tv_dir/$short.log"
-    if ! offline; then
+    if ! offline_before_instrumentation; then
       record "GUEST_NETWORK_ISOLATION=FAILED reason=$network_status before_instrumentation=$short"
       return 1
     fi
