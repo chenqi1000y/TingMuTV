@@ -18,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.tv.material3.MaterialTheme
+import java.lang.ref.WeakReference
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
@@ -28,13 +29,16 @@ import kotlinx.coroutines.withContext
 import tv.tingmu.shell.PlatformId
 import tv.tingmu.shell.online.ui.OnlineHome
 import tv.tingmu.shell.online.viewer.ProfileProbe
+import tv.tingmu.shell.online.viewer.SiteDataResult
 import tv.tingmu.shell.online.viewer.SiteWebViewIsolation
 import tv.tingmu.shell.ui.*
 
 private data class Frame(
     val screen: OnlineScreen, val platform: PlatformId, val connected: Boolean,
     val active: Boolean, val pending: ProbeTicket?, val result: EndpointResult?,
-    val isolationPending: IsolationTicket?, val isolationResult: ProfileProbe?
+    val isolationPending: IsolationTicket?, val isolationResult: ProfileProbe?,
+    val hongguoClearApproval: HongguoClearApproval?, val hongguoClearBusy: Boolean,
+    val hongguoClearResult: SiteDataResult?
 )
 private val probeSlots = Semaphore(2)
 
@@ -136,11 +140,31 @@ class OnlineActivity : ComponentActivity() {
                         var checkedAt by remember { mutableStateOf<String?>(null) }
                         val local = if (f.connected) "已检测到联网能力；这不代表官网可达。" else "未检测到可用网络。"
                         val checked = checkedAt?.let { "上次手动检查：$it。" }.orEmpty()
-                        TvNoticePanel("设置", "本机网络：$local$checked 请使用电视系统设置调整网络。自建更新服务尚未配置。",
-                            "检查当前网络", {
-                                syncNetwork()
-                                checkedAt = DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date())
-                            }, back)
+                        val approval = f.hongguoClearApproval
+                        if (approval != null) {
+                            TvNoticePanel("清理红果本机站点数据？",
+                                "仅清理本应用的红果网页数据。不等于官网退出登录，不删除本机历史、收藏或抖音数据。",
+                                "确认清理", { confirmHongguoLocalClear(approval) }, back, backLabel = "取消")
+                        } else {
+                            val isHongguo = f.platform == PlatformId.HONGGUO
+                            val status = if (!isHongguo) "" else if (f.hongguoClearBusy) "正在清理红果本机站点数据。" else
+                                when (f.hongguoClearResult) {
+                                    SiteDataResult.CLEARED -> "红果本机站点数据已清理，未执行官网退出。"
+                                    SiteDataResult.NOTHING_STORED -> "没有可清理的红果本机站点配置。"
+                                    SiteDataResult.UNSUPPORTED -> "本机 WebView 不支持安全的单站清理。"
+                                    SiteDataResult.BUSY -> "红果的清理任务正忙；本次未启动。"
+                                    SiteDataResult.FAILED -> "未能确认红果本机站点数据已清理。"
+                                    null -> ""
+                                }
+                            TvNoticePanel("设置", "本机网络：$local$checked 请使用电视系统设置调整网络。自建更新服务尚未配置。 $status",
+                                "检查当前网络", {
+                                    syncNetwork()
+                                    checkedAt = DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date())
+                                }, back,
+                                secondaryAction = if (isHongguo && !f.hongguoClearBusy)
+                                    TvPanelAction("清理红果本机站点数据") { entry.askHongguoLocalClear(); publish() }
+                                else null)
+                        }
                     }
                     OnlineScreen.EXIT -> TvNoticePanel("退出厅幕 TV？", "返回可继续选择平台。",
                         "退出应用", { finish() }, back)
@@ -148,9 +172,18 @@ class OnlineActivity : ComponentActivity() {
             }
         }
     }
+    private fun confirmHongguoLocalClear(approval: HongguoClearApproval) {
+        val owner = WeakReference(this)
+        entry.confirmHongguoLocalClear(approval, SiteWebViewIsolation::clearLocalData) {
+            owner.get()?.takeUnless { it.isDestroyed }?.publish()
+        }
+        publish()
+    }
+
     private fun publish() {
         frame = Frame(entry.screen, entry.platform, entry.connected, entry.active, entry.pending, entry.result,
-            entry.isolationPending, entry.isolationResult)
+            entry.isolationPending, entry.isolationResult, entry.hongguoClearApproval,
+            entry.hongguoClearBusy, entry.hongguoClearResult)
     }
     private fun syncNetwork() {
         val network = connectivity.activeNetwork

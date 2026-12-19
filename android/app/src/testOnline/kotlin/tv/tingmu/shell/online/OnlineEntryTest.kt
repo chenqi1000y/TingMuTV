@@ -4,6 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import tv.tingmu.shell.PlatformId
 import tv.tingmu.shell.online.viewer.ProfileProbe
+import tv.tingmu.shell.online.viewer.SiteDataResult
 import tv.tingmu.shell.watch.WatchEntry
 import tv.tingmu.shell.viewer.GuardedViewer
 
@@ -132,6 +133,100 @@ class OnlineEntryTest {
             assertNull(shell.isolationPending)
             assertNull(shell.isolationResult)
         }
+    }
+
+    @Test fun redLocalCleanupRequiresCurrentSettingsAndOneConfirmation() {
+        val shell = active()
+        fun eraseCannotStart() = error("cleanup without current confirmation")
+        shell.askHongguoLocalClear()
+        assertNull(shell.hongguoClearApproval)
+        shell.settings()
+        shell.askHongguoLocalClear()
+        val first = requireNotNull(shell.hongguoClearApproval)
+        shell.askHongguoLocalClear()
+        assertSame(first, shell.hongguoClearApproval)
+        shell.back()
+        assertEquals(OnlineScreen.SETTINGS, shell.screen)
+        shell.askHongguoLocalClear()
+        val second = requireNotNull(shell.hongguoClearApproval)
+        shell.confirmHongguoLocalClear(first, { _, _ -> eraseCannotStart() }, {})
+        assertSame(second, shell.hongguoClearApproval)
+        shell.select(dy)
+        shell.askHongguoLocalClear()
+        assertNull(shell.hongguoClearApproval)
+        shell.confirmHongguoLocalClear(second, { _, _ -> eraseCannotStart() }, {})
+        assertFalse(shell.hongguoClearBusy)
+    }
+
+    @Test fun redLocalCleanupOnlyUsesOwnSlotAndWaitsForSdkOutcome() {
+        val shell = active()
+        shell.settings()
+        shell.askHongguoLocalClear()
+        val approval = requireNotNull(shell.hongguoClearApproval)
+        var completions = 0
+        lateinit var finish: (SiteDataResult) -> Unit
+        shell.confirmHongguoLocalClear(approval, { platform, done ->
+            assertEquals(hg, platform)
+            assertTrue(shell.hongguoClearBusy)
+            assertNull(shell.pending)
+            assertNull(shell.login)
+            finish = done
+        }) { completions++ }
+        shell.confirmHongguoLocalClear(approval, { _, _ -> error("repeated approval") }, {})
+        shell.askHongguoLocalClear()
+        assertNull(shell.hongguoClearApproval)
+        assertNull(shell.hongguoClearResult)
+        assertEquals(0, completions)
+        finish(SiteDataResult.CLEARED)
+        finish(SiteDataResult.FAILED)
+        assertFalse(shell.hongguoClearBusy)
+        assertEquals(SiteDataResult.CLEARED, shell.hongguoClearResult)
+        assertEquals(1, completions)
+        assertNull(shell.login)
+        assertNull(shell.pending)
+    }
+
+    @Test fun redLocalCleanupSurvivesBackgroundButDoesNotPublishAStaleResult() {
+        val shell = active()
+        shell.settings()
+        shell.askHongguoLocalClear()
+        lateinit var finish: (SiteDataResult) -> Unit
+        shell.confirmHongguoLocalClear(requireNotNull(shell.hongguoClearApproval),
+            { _, done -> finish = done }, {})
+        shell.foreground(false)
+        shell.foreground(true)
+        shell.askHongguoLocalClear()
+        assertNull(shell.hongguoClearApproval)
+        shell.back()
+        shell.enter(hg)
+        assertEquals(OnlineScreen.HOME, shell.screen)
+        shell.enter(dy)
+        assertEquals(dy, shell.pending?.platform)
+        shell.back()
+        shell.select(hg)
+        shell.settings()
+        finish(SiteDataResult.NOTHING_STORED)
+        assertFalse(shell.hongguoClearBusy)
+        assertNull(shell.hongguoClearResult)
+        assertNull(shell.login)
+        assertNull(shell.pending)
+    }
+
+    @Test fun redLocalCleanupProviderFailureDoesNotBecomeSuccessOrRetry() {
+        val shell = active()
+        shell.settings()
+        shell.askHongguoLocalClear()
+        var starts = 0
+        var finishes = 0
+        shell.confirmHongguoLocalClear(requireNotNull(shell.hongguoClearApproval), { _, _ ->
+            starts++
+            error("native adapter failed")
+        }) { finishes++ }
+        assertFalse(shell.hongguoClearBusy)
+        assertNull(shell.hongguoClearApproval)
+        assertEquals(SiteDataResult.FAILED, shell.hongguoClearResult)
+        assertEquals(1, starts)
+        assertEquals(1, finishes)
     }
 
     @Test fun capabilityResultCannotLeakAcrossARecursivelyInvalidatedRoute() {

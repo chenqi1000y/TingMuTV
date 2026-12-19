@@ -59,7 +59,8 @@ fun TvLoginFrame(platform: PlatformId, instructions: String, notice: LoginNotice
 /** A reusable message surface, no navigation or settings persistence inside the component. */
 @Composable
 fun TvNoticePanel(title: String, description: String, action: String,
-                  onAction: () -> Unit, onBack: () -> Unit) {
+                  onAction: () -> Unit, onBack: () -> Unit,
+                  secondaryAction: TvPanelAction? = null, backLabel: String = "返回") {
     val back = remember { FocusRequester() }
     Stage { u ->
         Column(Modifier.align(Alignment.Center).width(u.d(1312))
@@ -69,7 +70,8 @@ fun TvNoticePanel(title: String, description: String, action: String,
             Label(description, u.d(35), Muted, lines = 4)
             Row(horizontalArrangement = Arrangement.spacedBy(u.d(24))) {
                 Choice(action, u, onClick = onAction)
-                Choice("返回", u, Modifier.focusRequester(back), onBack)
+                secondaryAction?.let { Choice(it.label, u, onClick = it.onClick) }
+                Choice(backLabel, u, Modifier.focusRequester(back), onBack)
             }
         }
         LaunchedEffect(Unit) { back.requestFocus() }
