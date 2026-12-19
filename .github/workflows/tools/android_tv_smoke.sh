@@ -126,6 +126,120 @@ cold_home_screenshot() {
   fi
 }
 
+a() { timeout 20s "$adb_bin" -s "$serial" "$@"; }
+
+serial_free() {
+  local devices
+  devices=$(timeout 8s "$adb_bin" devices) || return 1
+  ! grep -Eq '^emulator-5554([[:space:]]|$)' <<< "$devices"
+}
+
+stop_owned_emulator() {
+  [[ -n "$emulator_pid" ]] || return 0
+  local tick pid="$emulator_pid"
+  # Only touch the child spawned by this job, never an entire adb server or other emulator.
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -TERM "$pid" 2>/dev/null || true
+    for tick in 1 2 3 4; do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL "$pid" 2>/dev/null || true
+      for tick in 1 2 3; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 1
+      done
+    fi
+  fi
+  if kill -0 "$pid" 2>/dev/null; then return 1; fi
+  wait "$pid" 2>/dev/null || true
+  emulator_pid=
+}
+
+classify_emulator_log() {
+  local log="$1"
+  # Never include raw emulator text, paths or IPs in public receipts.
+  if grep -Eiq 'address already in use|could not bind|cannot bind|port.*already (used|in use)' "$log"; then
+    printf '%s\n' port_in_use
+  elif grep -Eiq 'failed to (open|initialize).*(/dev/kvm|KVM)|KVM.*(permission denied|not found|disabled)' "$log"; then
+    printf '%s\n' kvm_unavailable
+  elif grep -Eiq 'no space left|not enough (disk )?space|cannot allocate memory' "$log"; then
+    printf '%s\n' host_resources_unavailable
+  elif grep -Eiq 'unknown AVD|broken AVD system path|unknown option|invalid GPU mode|failed to initialize (EGL|OpenGL|renderer)' "$log"; then
+    printf '%s\n' emulator_configuration_error
+  else
+    printf '%s\n' no_known_startup_error
+  fi
+}
+
+start_tv_emulator() {
+  local attempt start limit budget stop_deadline child transport reported log rc hint
+  local deadline=$((SECONDS + 300))
+  # Bring up adb before the emulator so discovery cannot race server startup.
+  if ! timeout 15s "$adb_bin" start-server > "$tv_dir/adb-start.log" 2>&1; then
+    record 'EMULATOR_STARTUP=FAILED reason=adb_server_unavailable no_apk_installed'
+    return 1
+  fi
+  for attempt in 1 2; do
+    if ! serial_free; then
+      record 'EMULATOR_STARTUP=FAILED reason=serial_not_free no_apk_installed'
+      return 1
+    fi
+    start=$SECONDS
+    limit=$deadline
+    if (( attempt == 1 && start + 170 < deadline )); then limit=$((start + 170)); fi
+    if (( SECONDS >= limit )); then break; fi
+    log="$tv_dir/emulator-attempt-$attempt.log"
+    transport=not_connected
+    child=running
+    reported=0
+    rc=none
+    # Both attempts cold-boot the same official image using freshly wiped guest userdata.
+    "$emulator" "@$avd" -port 5554 -no-window -no-audio -no-boot-anim -no-metrics -no-snapshot \
+      -wipe-data -accel on -gpu swiftshader -cores 2 -memory 2048 > "$log" 2>&1 &
+    emulator_pid=$!
+    record "EMULATOR_STARTUP=ATTEMPT number=$attempt"
+    while (( SECONDS < limit )); do
+      if ! kill -0 "$emulator_pid" 2>/dev/null; then
+        rc=0
+        wait "$emulator_pid" || rc=$?
+        emulator_pid=
+        child=exited
+        break
+      fi
+      budget=$((limit - SECONDS))
+      if (( budget < 2 )); then break; fi
+      if [[ "$(timeout 5s "$adb_bin" -s "$serial" get-state 2>/dev/null || true)" == device ]]; then
+        transport=connected
+        if (( reported == 0 )); then
+          record "EMULATOR_ADB_CONNECTED number=$attempt elapsed_seconds=$((SECONDS - start))"
+          reported=1
+          # A responding guest is allowed more time for Android startup, within the shared cap.
+          if (( attempt == 1 && start + 230 < deadline )); then limit=$((start + 230)); fi
+        fi
+        if [[ "$(timeout 5s "$adb_bin" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then
+          record "EMULATOR_STARTUP=BOOTED number=$attempt elapsed_seconds=$((SECONDS - start))"
+          return 0
+        fi
+      fi
+      sleep 2
+    done
+    hint=$(classify_emulator_log "$log")
+    record "EMULATOR_ATTEMPT_NOT_BOOTED number=$attempt child=$child exit_status=$rc adb=$transport elapsed_seconds=$((SECONDS - start)) diagnosis=$hint"
+    if ! stop_owned_emulator; then
+      record 'EMULATOR_STARTUP=FAILED reason=owned_child_did_not_stop no_apk_installed'
+      return 1
+    fi
+    # Retry once only for an undiagnosed startup failure, with no APK installation yet.
+    if (( attempt == 2 )) || [[ "$hint" != no_known_startup_error ]]; then break; fi
+    stop_deadline=$((SECONDS + 15))
+    until serial_free || (( SECONDS >= stop_deadline )); do sleep 2; done
+  done
+  record 'EMULATOR_STARTUP=FAILED reason=official_tv_guest_did_not_boot no_apk_installed'
+  return 1
+}
+
 run_tv() {
   local app=artifacts/runtime/apk/TingMuTV-online-debug.apk
   local test_apk=artifacts/runtime/test/TingMuTV-online-debug-androidTest.apk
@@ -135,9 +249,7 @@ run_tv() {
     rc=$?
     trap - EXIT
     if (( rc != 0 )); then record "TV_SMOKE_STATUS=FAILED stage=$stage"; fi
-    if [[ -n "$emulator_pid" ]]; then
-      timeout 10s "$adb_bin" -s "$serial" emu kill >/dev/null 2>&1 || kill "$emulator_pid" 2>/dev/null || true
-    fi
+    stop_owned_emulator || true
     exit "$rc"
   }
   trap finish EXIT
@@ -149,22 +261,7 @@ run_tv() {
   record "instrumentation_apk_sha256=$VERIFIED_TEST_SHA"
 
   stage=emulator_boot
-  "$emulator" "@$avd" -port 5554 -no-window -no-audio -no-boot-anim -no-metrics -no-snapshot \
-    -wipe-data -accel on -gpu swiftshader -cores 2 -memory 2048 > "$tv_dir/emulator.log" 2>&1 &
-  emulator_pid=$!
-  a() { timeout 20s "$adb_bin" -s "$serial" "$@"; }
-  timeout 150s "$adb_bin" -s "$serial" wait-for-device
-  local booted=0
-  local limit=$((SECONDS + 120))
-  while (( SECONDS < limit )); do
-    if [[ "$(a shell getprop sys.boot_completed | tr -d '\r' || true)" = 1 ]]; then
-      booted=1
-      break
-    fi
-    kill -0 "$emulator_pid"
-    sleep 2
-  done
-  (( booted == 1 ))
+  start_tv_emulator
   [[ "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1 ]]
   [[ "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = 36 ]]
   [[ "$(a shell pm has-feature android.software.leanback | tr -d '\r')" = true ]]
