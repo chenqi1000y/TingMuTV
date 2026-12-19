@@ -17,9 +17,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.tv.material3.MaterialTheme
 import java.text.DateFormat
 import java.util.Date
@@ -29,6 +26,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import tv.tingmu.shell.PlatformId
+import tv.tingmu.shell.online.ui.OnlineHome
 import tv.tingmu.shell.online.viewer.ProfileProbe
 import tv.tingmu.shell.online.viewer.SiteWebViewIsolation
 import tv.tingmu.shell.ui.*
@@ -50,7 +48,6 @@ class OnlineActivity : ComponentActivity() {
         override fun onReceive(context: Context?, intent: Intent?) = syncNetwork()
     }
 
-    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("online-home", MODE_PRIVATE)
@@ -88,26 +85,19 @@ class OnlineActivity : ComponentActivity() {
                                 delay(60_000 - System.currentTimeMillis() % 60_000)
                             }
                         }
-                        // Ask Android to leave touch mode before TvHome requests its first card.
-                        // Ownership is established by its real focus event, not by replaying a key.
-                        val window = LocalWindowInfo.current
-                        val input = LocalInputModeManager.current
-                        var ready by remember { mutableStateOf(false) }
-                        LaunchedEffect(window.isWindowFocused) {
-                            if (window.isWindowFocused && !ready) {
-                                input.requestInputMode(InputMode.Keyboard)
-                                ready = true
-                            }
-                        }
-                        if (ready) TvHome(f.platform, "选择平台", "请在所选平台完成官方扫码后观看。",
-                            "厅幕 TV", clock, { TileCopy("未验证登录", "检查入口") },
-                            { AdNotice.Unavailable }, {
+                        OnlineHome(
+                            selected = f.platform,
+                            clock = clock,
+                            onFocusPlatform = {
                                 if (entry.platform != it) {
                                     entry.select(it)
                                     prefs.edit().putString("last_card", it.id).apply()
                                     publish()
                                 }
-                            }, { entry.enter(it); publish() }, { entry.settings(); publish() })
+                            },
+                            onPlatform = { entry.enter(it); publish() },
+                            onSettings = { entry.settings(); publish() }
+                        )
                     }
                     OnlineScreen.ACCESS -> {
                         val info = when {

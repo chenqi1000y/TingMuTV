@@ -25,19 +25,34 @@ class OnlineLauncherTest {
     @get:Rule(order = 1) val screen = createAndroidComposeRule<OnlineActivity>()
     private fun key(key: Int) { instrumentation.sendKeyDownUpSync(key); screen.waitForIdle() }
 
+    private fun verifyHomeFocus(platform: String) {
+        // Observe Compose's actual focus after the window/layout settles, without a priming key.
+        val focused = hasTestTag("onhome-$platform") and isFocused()
+        screen.waitUntil(timeoutMillis = 5_000) {
+            screen.onAllNodes(focused).fetchSemanticsNodes().size == 1
+        }
+    }
+
     @Test fun firstRealDpadRightChoosesDouyinAndBackRestoresFocusWithoutGuestContent() {
-        screen.onNodeWithText("红果短剧").assertIsFocused()
+        screen.onNodeWithText("选择短剧平台").assertIsDisplayed()
+        verifyHomeFocus("hongguo")
         key(KeyEvent.KEYCODE_DPAD_RIGHT)
-        screen.onNodeWithText("抖音短剧").assertIsFocused()
+        verifyHomeFocus("douyin")
         key(KeyEvent.KEYCODE_DPAD_CENTER)
         screen.onNodeWithText("扫码登录抖音短剧").assertIsDisplayed()
         screen.onNodeWithText("尚无经过验证的官方扫码入口").assertIsDisplayed()
         key(KeyEvent.KEYCODE_BACK)
-        screen.onNodeWithText("抖音短剧").assertIsFocused()
+        verifyHomeFocus("douyin")
+        key(KeyEvent.KEYCODE_DPAD_UP)
+        screen.onNodeWithTag("onhome-settings").assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        screen.onNodeWithText("检查当前网络").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_BACK)
+        verifyHomeFocus("douyin")
     }
 
     @Test fun explicitDpadActionReportsDeviceCapabilityButDoesNotOpenLogin() {
-        screen.onNodeWithText("红果短剧").assertIsFocused()
+        verifyHomeFocus("hongguo")
         key(KeyEvent.KEYCODE_DPAD_CENTER)
         screen.onNodeWithText("扫码登录红果短剧").assertIsDisplayed()
         screen.onNodeWithText("尚未检查本机站点隔离。").assertIsDisplayed()
@@ -56,6 +71,6 @@ class OnlineLauncherTest {
         screen.onNode(terminal).assertIsDisplayed()
         screen.onNodeWithText("尚无经过验证的官方扫码入口").assertIsDisplayed()
         key(KeyEvent.KEYCODE_BACK)
-        screen.onNodeWithText("红果短剧").assertIsFocused()
+        verifyHomeFocus("hongguo")
     }
 }
