@@ -25,11 +25,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -137,8 +140,9 @@ fun OnlineHome(
                 radius = size.width * (if (cool) .59f else .52f),
             ))
         }
-        val u = Units(minOf(maxWidth.value / 1280, maxHeight.value / 720))
-        Box(Modifier.size(u.d(1280), u.d(720)).onGloballyPositioned {
+        val g = HomeCardGeometry
+        val u = Units(minOf(maxWidth.value / g.SCREEN_WIDTH, maxHeight.value / g.SCREEN_HEIGHT))
+        Box(Modifier.size(u.d(g.SCREEN_WIDTH), u.d(g.SCREEN_HEIGHT)).testTag("onhome-stage").onGloballyPositioned {
             if (it.size.width > 0 && it.size.height > 0) laidOut = true
         }) {
             Row(
@@ -173,8 +177,8 @@ fun OnlineHome(
             HomeText("选择短剧平台", u.d(46), Modifier.offset(u.d(57), u.d(143)), weight = FontWeight.Bold)
             HomeText("需在所选平台完成官方登录", u.d(21), Modifier.offset(u.d(57), u.d(204)), Muted)
             Row(
-                Modifier.offset(u.d(56), u.d(266)),
-                horizontalArrangement = Arrangement.spacedBy(u.d(22)),
+                Modifier.offset(u.d(g.LEFT), u.d(g.TOP)),
+                horizontalArrangement = Arrangement.spacedBy(u.d(g.GAP)),
             ) {
                 for (p in PlatformId.entries) {
                     val spot = p.spot()
@@ -207,26 +211,56 @@ fun OnlineHome(
 
 @Composable
 private fun PlatformTile(p: PlatformId, focused: Boolean, u: Units, focus: Modifier, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(u.d(22))
+    val g = HomeCardGeometry
+    val shape = RoundedCornerShape(u.d(g.CORNER))
     val warm = p == PlatformId.HONGGUO
     val fill = if (warm) Color(0xFF120E0F) else Color(0xFF09131A)
-    Box(Modifier.size(u.d(573), u.d(353)).then(focus).testTag("onhome-${p.id}")
+    Box(Modifier.size(u.d(g.WIDTH), u.d(g.HEIGHT)).then(focus).testTag("onhome-${p.id}")
+        .cardRing(focused, u)
         .clip(shape).background(fill)
-        .border(if (focused) u.d(3) else u.d(1), if (focused) Mint else Line, shape)
+        .border(u.d(1), if (focused) Color.Transparent else Line, shape)
         .clickable(role = Role.Button, onClick = onClick)) {
-        HomeArt(warm, Modifier.size(u.d(573), u.d(260)))
+        HomeArt(warm, Modifier.size(u.d(g.WIDTH), u.d(g.ART_HEIGHT)))
         Column(Modifier.align(Alignment.BottomStart).padding(start = u.d(32), bottom = u.d(29))) {
             HomeText(p.label, u.d(32), weight = FontWeight.Bold)
             HomeText("网页版 · 未验证登录", u.d(17), color = Muted)
         }
         val pill = RoundedCornerShape(50)
         Box(Modifier.align(Alignment.BottomEnd).padding(end = u.d(32), bottom = u.d(39))
+            .size(u.d(g.PILL_WIDTH), u.d(g.PILL_HEIGHT))
             .clip(pill).background(if (focused) Mint else Panel)
-            .border(u.d(1), if (focused) Mint else Line, pill)
-            .padding(horizontal = u.d(21), vertical = u.d(12)), contentAlignment = Alignment.Center) {
+            .border(u.d(1), if (focused) Mint else Line, pill),
+            contentAlignment = Alignment.Center) {
             HomeText("检查入口", u.d(21), color = if (focused) Night else Ink, weight = FontWeight.Bold)
         }
     }
+}
+
+/** Visual only. Draw outside the body, before its clip, without resizing the focus/click target. */
+private fun Modifier.cardRing(focused: Boolean, u: Units): Modifier {
+    if (!focused) return this
+    val g = HomeCardGeometry
+    return drawWithCache {
+        val corner = u.d(g.CORNER).toPx()
+        val halo = u.d(g.FOCUS_HALO_OUTSET).toPx()
+        val stroke = u.d(g.FOCUS_STROKE).toPx()
+        onDrawBehind {
+            // Layered shadow without a large texture, blur, or layout padding.
+            drawOuterCardStroke(Mint.copy(alpha = .05f), corner, halo)
+            drawOuterCardStroke(Mint.copy(alpha = .09f), corner, halo * .62f)
+            drawOuterCardStroke(Mint, corner, stroke)
+        }
+    }
+}
+
+private fun DrawScope.drawOuterCardStroke(color: Color, radius: Float, width: Float) {
+    val half = width * .5f
+    drawRoundRect(
+        color = color, topLeft = Offset(-half, -half),
+        size = Size(size.width + width, size.height + width),
+        cornerRadius = CornerRadius(radius + half),
+        style = Stroke(width),
+    )
 }
 
 @Composable

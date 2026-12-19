@@ -23,7 +23,7 @@ internal fun HomeArt(warm: Boolean, modifier: Modifier) {
     val fill = if (warm) Color(0xFF120E0F) else Color(0xFF09131A)
     Box(modifier.clipToBounds().drawWithCache {
         val fade = Brush.verticalGradient(
-            0f to Color.Transparent, .53f to Color.Transparent, 1f to fill, endY = size.height
+            0f to Color.Transparent, .66f to Color.Transparent, 1f to fill, endY = size.height
         )
         onDrawWithContent {
             drawContent()
@@ -57,6 +57,7 @@ private fun DrawScope.lanternStreet() {
     lantern(23f, 123f, 28f, 39f)
     lantern(546f, 30f, 55f, 91f)
     lantern(96f, -14f, 98f, 133f)
+    lanternTraveler()
 
     val branch = Path().apply {
         moveTo(573f, 8f); cubicTo(495f, -8f, 467f, 32f, 385f, 3f)
@@ -193,6 +194,8 @@ private fun DrawScope.rainCity() {
         drawLine(Brush.verticalGradient(listOf(light.copy(alpha = .36f), Color.Transparent),
             y + 4f, y + 61f), Offset(x, y + 4f), Offset(x - (i % 7) + 3f, y + 61f), 2f + i % 3)
     }
+    rainTravelers()
+    // A separate foreground curtain makes the rain read over the nearer shapes.
     for (i in 0..108) {
         val x = (i * 157 % 600).toFloat()
         val y = (i * 73 % 218 - 18).toFloat()
@@ -200,4 +203,127 @@ private fun DrawScope.rainCity() {
         drawLine(Color(0xFF8ACAFE).copy(alpha = if (i % 5 == 0) .28f else .11f),
             Offset(x, y), Offset(x - length * .30f, y + length), if (i % 7 == 0) 1.8f else .85f)
     }
+}
+
+/** Original decorative silhouettes. Deliberately omit facial detail, names and insignia. */
+private fun DrawScope.lanternTraveler() {
+    val rim = Color(0xFFE5A166)
+    val shadow = Color(0xFF17161A)
+    val robe = Path().apply {
+        moveTo(152f, 265f)
+        cubicTo(164f, 224f, 198f, 194f, 245f, 181f)
+        cubicTo(278f, 170f, 320f, 186f, 344f, 208f)
+        cubicTo(360f, 224f, 373f, 248f, 380f, 265f)
+        close()
+    }
+    drawPath(robe, Brush.linearGradient(
+        listOf(Color(0xFF7F352C), Color(0xFF4E2529), shadow), Offset(205f, 169f), Offset(350f, 260f)
+    ))
+    val collar = Path().apply {
+        moveTo(239f, 182f); quadraticBezierTo(259f, 166f, 296f, 171f)
+        lineTo(317f, 190f); quadraticBezierTo(275f, 183f, 247f, 209f); close()
+    }
+    drawPath(collar, Color(0xFF54292B))
+    drawPath(collar, rim.copy(alpha = .47f), style = Stroke(1.6f))
+
+    val hair = Path().apply {
+        moveTo(201f, 142f)
+        cubicTo(182f, 120f, 191f, 55f, 222f, 43f)
+        cubicTo(224f, 18f, 254f, 4f, 280f, 12f)
+        cubicTo(300f, 17f, 307f, 33f, 304f, 48f)
+        cubicTo(326f, 60f, 337f, 87f, 332f, 112f)
+        cubicTo(321f, 135f, 291f, 152f, 282f, 172f)
+        cubicTo(254f, 194f, 208f, 182f, 201f, 142f)
+        close()
+    }
+    drawPath(hair, Brush.linearGradient(
+        listOf(Color(0xFF49302B), Color(0xFF1A171B), shadow), Offset(202f, 42f), Offset(308f, 170f)
+    ))
+    val profile = Path().apply {
+        moveTo(268f, 169f)
+        quadraticBezierTo(279f, 145f, 266f, 130f)
+        cubicTo(248f, 105f, 274f, 72f, 308f, 56f)
+        quadraticBezierTo(328f, 65f, 334f, 90f)
+        quadraticBezierTo(333f, 100f, 346f, 109f)
+        quadraticBezierTo(347f, 114f, 336f, 117f)
+        cubicTo(335f, 136f, 325f, 149f, 306f, 150f)
+        lineTo(300f, 178f)
+        quadraticBezierTo(280f, 178f, 268f, 169f)
+        close()
+    }
+    drawPath(profile, Brush.linearGradient(
+        listOf(Color(0xFF624144), Color(0xFF96604B), Color(0xFFDDA877)),
+        Offset(262f, 118f), Offset(345f, 87f)
+    ))
+    // Short rim-lit leaf strokes and a simple hair ornament, not a costume replica.
+    for (i in 0..6) {
+        val x = 207f + i * 8f
+        val y = 73f - i * 5f + (i % 2) * 6f
+        drawLine(rim.copy(alpha = .52f), Offset(x - 5f, y + 5f), Offset(x + 6f, y - 7f), 1.6f)
+        drawCircle(rim.copy(alpha = if (i % 2 == 0) .72f else .36f), 2f + i % 3, Offset(x, y))
+    }
+    drawLine(rim.copy(alpha = .38f), Offset(229f, 85f), Offset(222f, 153f), 1.1f)
+}
+
+private fun DrawScope.rainTravelers() {
+    val silhouette = Color(0xFF081726)
+    val edge = Color(0xFF77ADC8)
+    val closerCoat = Path().apply {
+        moveTo(52f, 262f)
+        cubicTo(70f, 211f, 101f, 169f, 161f, 146f)
+        lineTo(176f, 129f)
+        quadraticBezierTo(206f, 157f, 240f, 150f)
+        cubicTo(268f, 171f, 290f, 201f, 300f, 262f)
+        close()
+    }
+    drawPath(closerCoat, Brush.linearGradient(
+        listOf(Color(0xFF243F53), Color(0xFF14293A), silhouette), Offset(130f, 136f), Offset(260f, 244f)
+    ))
+    val nearProfile = Path().apply {
+        moveTo(163f, 145f)
+        cubicTo(137f, 108f, 142f, 43f, 160f, 15f)
+        cubicTo(179f, -13f, 229f, -15f, 260f, 9f)
+        cubicTo(280f, 30f, 267f, 52f, 270f, 68f)
+        quadraticBezierTo(276f, 83f, 285f, 92f)
+        quadraticBezierTo(285f, 98f, 273f, 102f)
+        cubicTo(267f, 121f, 253f, 130f, 232f, 130f)
+        lineTo(222f, 152f)
+        quadraticBezierTo(190f, 150f, 163f, 145f)
+        close()
+    }
+    drawPath(nearProfile, Brush.linearGradient(
+        listOf(silhouette, Color(0xFF1A2E3D), Color(0xFF557180)),
+        Offset(143f, 35f), Offset(282f, 104f)
+    ))
+    val farCoat = Path().apply {
+        moveTo(275f, 263f); quadraticBezierTo(296f, 208f, 343f, 193f)
+        quadraticBezierTo(377f, 177f, 407f, 193f)
+        quadraticBezierTo(449f, 214f, 488f, 263f); close()
+    }
+    drawPath(farCoat, Brush.linearGradient(
+        listOf(Color(0xFF5C747F), Color(0xFF2C4653), silhouette),
+        Offset(332f, 177f), Offset(419f, 259f)
+    ))
+    val farProfile = Path().apply {
+        moveTo(336f, 197f)
+        lineTo(337f, 181f)
+        quadraticBezierTo(321f, 175f, 318f, 159f)
+        lineTo(306f, 153f)
+        quadraticBezierTo(302f, 150f, 310f, 145f)
+        quadraticBezierTo(323f, 136f, 327f, 119f)
+        cubicTo(341f, 83f, 381f, 71f, 407f, 91f)
+        cubicTo(439f, 115f, 426f, 153f, 422f, 176f)
+        quadraticBezierTo(447f, 187f, 447f, 224f)
+        lineTo(391f, 223f); lineTo(364f, 194f); close()
+    }
+    drawPath(farProfile, Brush.linearGradient(
+        listOf(Color(0xFF6A8490), Color(0xFF3C5666), silhouette),
+        Offset(310f, 151f), Offset(417f, 123f)
+    ))
+    val nearShoulder = Path().apply {
+        moveTo(82f, 209f); cubicTo(114f, 174f, 130f, 168f, 171f, 152f)
+        moveTo(158f, 55f); quadraticBezierTo(161f, 29f, 180f, 9f)
+        moveTo(362f, 94f); quadraticBezierTo(416f, 78f, 426f, 129f)
+    }
+    drawPath(nearShoulder, edge.copy(alpha = .36f), style = Stroke(1.8f))
 }
