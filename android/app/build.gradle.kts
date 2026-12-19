@@ -8,12 +8,21 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "tv.tingmu.offlinedemo"
+        applicationId = "tv.tingmu.app"
         minSdk = 23
         targetSdk = 34
         versionCode = 1
-        versionName = "0.1-demo"
+        versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    flavorDimensions += "access"
+    productFlavors {
+        create("offline") {
+            dimension = "access"
+            applicationId = "tv.tingmu.offlinedemo"
+            versionName = "0.1-demo"
+        }
+        create("online") { dimension = "access" }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -24,12 +33,23 @@ android {
     composeOptions { kotlinCompilerExtensionVersion = "1.5.13" }
 }
 
-// T04 only has an offline debug entry point. Do not publish a simulated release.
-androidComponents { beforeVariants(selector().withBuildType("release")) { it.enable = false } }
+androidComponents {
+    // Keep the historical offline debug install identity; never ship the demo as a release.
+    beforeVariants(selector().withFlavor("access" to "offline").withBuildType("release")) {
+        it.enable = false
+    }
+    onVariants(selector().withFlavor("access" to "online").withBuildType("debug")) {
+        it.applicationId.set("tv.tingmu.app.debug")
+    }
+    // No release signing configuration until the owner's release identity is available.
+}
 
 dependencies {
-    debugImplementation("androidx.activity:activity-compose:1.9.3")
-    debugImplementation("androidx.tv:tv-material:1.0.0")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.tv:tv-material:1.0.0")
+    add("onlineImplementation", "androidx.webkit:webkit:1.13.0")
+    add("onlineImplementation", "com.squareup.okhttp3:okhttp:4.12.1")
+    add("onlineImplementation", "com.google.code.gson:gson:2.14.0")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

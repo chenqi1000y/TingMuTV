@@ -1,0 +1,104 @@
+name: Build and verify Android TV online Debug APK
+on:
+  push:
+    branches: [feat/tingmu-network-integration]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-online-debug-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  apk:
+    # Never switch to a paid/private or larger runner as a fallback.
+    if: github.repository == 'chenqi1000y/TingMuTV' && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the exact triggering commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check supplied toolchain and wrapper
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -x "$JAVA_HOME_17_X64/bin/java"
+          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          test -x "$ANDROID_HOME/build-tools/34.0.0/aapt"
+          analyzer=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/apkanalyzer' -type f -print -quit)
+          test -x "$analyzer"
+          printf 'JAVA_HOME=%s\nAPK_ANALYZER=%s\n' "$JAVA_HOME_17_X64" "$analyzer" >> "$GITHUB_ENV"
+          printf '%s/bin\n' "$JAVA_HOME_17_X64" >> "$GITHUB_PATH"
+          test -x android/gradlew
+          echo '498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  android/gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
+          grep -Fxq 'distributionSha256Sum=d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab' android/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Run source contract tests
+        working-directory: android
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/tingmu-ci-python"
+          /usr/bin/python3.12 -m venv "$venv"
+          "$venv/bin/python" -m pip --disable-pip-version-check install --require-hashes --only-binary=:all: \
+            -r ../.github/workflows/tools/pytest-ci.txt
+          mkdir -p ../artifacts/evidence
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 "$venv/bin/python" -m pytest -q tests --junitxml=../artifacts/evidence/source-tests.xml
+
+      - name: Run variant unit tests, merge offline manifest, build online APK
+        working-directory: android
+        run: |
+          set -euo pipefail
+          java -version
+          ./gradlew --no-daemon --console=plain --max-workers=2 \
+            '-Dorg.gradle.jvmargs=-Xmx2304m -XX:MaxMetaspaceSize=640m -Dfile.encoding=UTF-8' \
+            -Pkotlin.compiler.execution.strategy=in-process -Pandroid.builder.sdkDownload=false \
+            :app:testOfflineDebugUnitTest :app:testOnlineDebugUnitTest \
+            :app:processOfflineDebugMainManifest :app:assembleOnlineDebug
+
+      - name: Verify the packaged manifest, signature and byte digest
+        run: |
+          set -euo pipefail
+          apk=android/app/build/outputs/apk/online/debug/app-online-debug.apk
+          test -s "$apk"
+          out=artifacts
+          mkdir -p "$out/apk" "$out/evidence"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs "$apk" | tee "$out/evidence/signature.txt"
+          grep -Eq '^Verified using v[23] scheme .*: true$' "$out/evidence/signature.txt"
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" > "$out/evidence/badging.txt"
+          "$APK_ANALYZER" manifest print "$apk" > "$out/evidence/online-AndroidManifest.xml"
+          python3 .github/workflows/tools/verify_online_build.py android/app/build \
+            "$out/evidence/online-AndroidManifest.xml" | tee "$out/evidence/build-checks.json"
+          cp "$apk" "$out/apk/TingMuTV-online-debug.apk"
+          (cd "$out/apk" && sha256sum TingMuTV-online-debug.apk) > "$out/evidence/SHA256SUMS"
+          printf 'commit=%s\nrun=%s/%s/actions/runs/%s\nattempt=%s\nvariant=onlineDebug\n' \
+            "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$out/evidence/source.txt"
+          cat "$out/evidence/source.txt" "$out/evidence/SHA256SUMS"
+
+      - name: Save installable debug APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TingMuTV-online-debug-${{ github.sha }}-${{ github.run_attempt }}
+          path: artifacts/apk/TingMuTV-online-debug.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+      - name: Save independent build evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TingMuTV-build-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: artifacts/evidence/
+          if-no-files-found: error
+          retention-days: 3
