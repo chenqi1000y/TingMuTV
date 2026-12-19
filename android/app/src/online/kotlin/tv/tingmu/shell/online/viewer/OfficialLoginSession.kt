@@ -38,7 +38,7 @@ internal class OfficialLoginSession private constructor(
     private val fail: (OfficialLoginSession, String) -> Unit
 ) {
     private val ui = Handler(Looper.getMainLooper())
-    private val url = modalDocument(platform)
+    private val fixedDocumentUrl = modalDocument(platform)
     private val live = AtomicBoolean(true)
     private val claimed = AtomicBoolean(false)
     private val delivered = AtomicBoolean(false)
@@ -109,7 +109,7 @@ internal class OfficialLoginSession private constructor(
                         // Direct site-owned browser networking (never read/forward headers, bodies, or QR).
                         return if (r.url.scheme == "https") null else refusal()
                     }
-                    if (r.method != "GET" || r.url.toString() != url || !claimed.compareAndSet(false,true)) {
+                    if (r.method != "GET" || r.url.toString() != fixedDocumentUrl || !claimed.compareAndSet(false,true)) {
                         navigationRefused.set(true)
                         failSoon("官网尝试再次导航，已关闭。请使用厅幕的「重新加载」。")
                         return refusal()
@@ -133,13 +133,13 @@ internal class OfficialLoginSession private constructor(
                     } finally { call.compareAndSet(current, null) }
                 }
                 override fun onPageStarted(v: WebView, page: String?, icon: Bitmap?) {
-                    if (page != url) failNow("页面已离开固定登录入口，已关闭。")
+                    if (page != fixedDocumentUrl) failNow("页面已离开固定登录入口，已关闭。")
                 }
                 override fun doUpdateVisitedHistory(v: WebView, page: String?, reload: Boolean) {
-                    if (page != url) failNow("官网切换了页面，已关闭。")
+                    if (page != fixedDocumentUrl) failNow("官网切换了页面，已关闭。")
                 }
                 override fun onPageCommitVisible(v: WebView, page: String?) {
-                    if (page != url || !delivered.get() || navigationRefused.get()) {
+                    if (page != fixedDocumentUrl || !delivered.get() || navigationRefused.get()) {
                         failNow("未能确认官网文档，已关闭。")
                         return
                     }
@@ -150,7 +150,7 @@ internal class OfficialLoginSession private constructor(
                     }
                 }
                 override fun onPageFinished(v: WebView, page: String?) {
-                    if (live.get() && !ready && !navigationRefused.get() && delivered.get() && page == url && v.url == url) {
+                    if (live.get() && !ready && !navigationRefused.get() && delivered.get() && page == fixedDocumentUrl && v.url == fixedDocumentUrl) {
                         ui.removeCallbacks(loadDeadline)
                         ready = true
                         message = "官网网页已载入；请选择「显示官网扫码面板」。观看仍锁定。"
@@ -168,7 +168,7 @@ internal class OfficialLoginSession private constructor(
                 }
             }
             ui.postDelayed(loadDeadline, 30_000)
-            loadUrl(url)
+            loadUrl(this@OfficialLoginSession.fixedDocumentUrl)
         }
     }
 
@@ -180,9 +180,9 @@ internal class OfficialLoginSession private constructor(
             message = "正在等待官网文档。载入后此按钮会变为「显示官网扫码面板」；也可返回或重新加载。"
             return
         }
-        if (view.url != url) { failNow("页面已不是固定官方入口，已关闭。"); return }
+        if (view.url != fixedDocumentUrl) { failNow("页面已不是固定官方入口，已关闭。"); return }
         val script = """(() => {
-            if (location.href !== '$url' || window.top !== window) return false;
+            if (location.href !== '$fixedDocumentUrl' || window.top !== window) return false;
             const buttons = [...document.querySelectorAll('header button')].filter(el =>
               !el.disabled && el.getClientRects().length && getComputedStyle(el).visibility === 'visible' &&
               ['登录','Login'].includes(el.textContent.trim()));
