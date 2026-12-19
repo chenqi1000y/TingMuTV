@@ -1,6 +1,14 @@
-# 厅幕 TV · Android TV 离线演示
+# 厅幕 TV · Android TV 工程
 
-这是从 [T04](https://github.com/chenqi1000y/TingMuTV/issues/4) 发展出的源码集成候选，不是可观看短剧的应用。唯一启用的应用变体是 debug，包名 `tv.tingmu.offlinedemo`，release 已禁用。以下是源码行为，不代表 APK 已生成或已通过电视验收。
+|变体|安装标识|当前用途|
+|---|---|---|
+|onlineDebug|`tv.tingmu.app.debug`|联网调试；Leanback 入口为 `tv.tingmu.shell.online.OnlineActivity`。|
+|onlineRelease|`tv.tingmu.app`|同一联网代码；未注入项目方签名，不是发行包。|
+|offlineDebug|`tv.tingmu.offlinedemo`|PR #26 的离线演示，明确移除 INTERNET；没有 offlineRelease。|
+
+联网包版本 0.2.0 (1)，minSdk 23 / targetSdk 34。在线包按卡片后通过 HTTPS HEAD 检查所选平台固定入口，无跳转、不读网页、不显示二维码、不接收凭据。结果仅代表站点的网络响应，不证明官方认证或可播放。冷启动仍锁定；在同一个 `GuardedViewer` 接好经过实测的官方登录适配器之前，不能观看。HTTP 跳转、服务器拒绝、断网分别显示，不以桌面探测代替电视验证。调试包和正式包包名不同，互不覆盖安装。
+
+## 保留的离线演示
 
 - 启动器进入标明「离线演示」的双卡首页。只有红果、抖音两个内容入口，冷启动时均锁定。应用只记忆固定平台 ID；从页面返回恢复原卡，离开前台清除临时状态，不恢复登录。
 - 扫码页只展示未接官方网页的占位内容。「刷新」仅触发两秒本地反馈，不是官方登录。返回、换站或离开前台使旧反馈失效。首页和设置通过同一个默认锁定的观看守卫管理状态；未注册官方适配器，没有可打开的播放页面或外部观看入口。
@@ -16,12 +24,13 @@
 
 ```sh
 cd android
-gradle :app:testDebugUnitTest :app:assembleDebug
-gradle :app:connectedDebugAndroidTest  # 已连接的 Android TV 设备
+./gradlew :app:testOnlineDebugUnitTest :app:assembleOnlineDebug
+./gradlew :app:testOfflineDebugUnitTest :app:assembleOfflineDebug
+./gradlew :app:connectedOnlineDebugAndroidTest  # 在已选定的 Android TV 设备运行联网入口测试
 python -m pytest -q tests            # 源清单契约，不代替合并清单或真机检查
 ```
 
-成功打包后的目标：`app/build/outputs/apk/debug/app-debug.apk`。用 SDK 自带的 `apkanalyzer manifest permissions <APK>` 核查最终权限中没有 INTERNET。不要将调试包或签名文件提交到仓库。
+联网测试包输出：`app/build/outputs/apk/online/debug/app-online-debug.apk`。离线对照包输出：`app/build/outputs/apk/offline/debug/app-offline-debug.apk`。用 SDK 自带的 `apkanalyzer manifest permissions <APK>` 核查联网包有 INTERNET、离线包没有。不要将调试包或签名文件提交到仓库。
 
 若只需复跑状态回归，不需要 Android SDK。将 `JUNIT_JAR`、`HAMCREST_JAR` 指向本机的 JUnit 4.13.2、Hamcrest Core 1.3，在 `android/` 下用 Kotlin/JVM 1.9.23 编译本工程**同一份**源码：
 
@@ -29,8 +38,8 @@ python -m pytest -q tests            # 源清单契约，不代替合并清单�
 OUT=$(mktemp -d)
 kotlinc -jvm-target 17 -cp "$JUNIT_JAR:$HAMCREST_JAR" -include-runtime \
   app/src/main/kotlin/tv/tingmu/shell/PlatformId.kt \
-  app/src/debug/kotlin/tv/tingmu/shell/DemoShell.kt \
-  app/src/testDebug/kotlin/tv/tingmu/shell/DemoShellTest.kt -d "$OUT/model.jar"
+  app/src/offline/kotlin/tv/tingmu/shell/DemoShell.kt \
+  app/src/testOffline/kotlin/tv/tingmu/shell/DemoShellTest.kt -d "$OUT/model.jar"
 java -cp "$OUT/model.jar:$JUNIT_JAR:$HAMCREST_JAR" org.junit.runner.JUnitCore tv.tingmu.shell.DemoShellTest
 ```
 

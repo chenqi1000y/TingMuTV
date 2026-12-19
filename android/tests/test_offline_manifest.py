@@ -12,7 +12,7 @@ def manifest(source_set):
 
 
 def test_debug_explicitly_removes_internet_even_from_dependencies():
-    debug = manifest("debug")
+    debug = manifest("offline")
     internet = [p for p in debug.findall("uses-permission")
                 if p.get(A + "name") == "android.permission.INTERNET"]
     assert len(internet) == 1 and internet[0].get(T + "node") == "remove"
@@ -28,7 +28,7 @@ def test_tv_requires_leanback_without_touchscreen():
 
 def test_only_debug_activity_is_landscape_tv_launcher_not_a_deeplink():
     assert not manifest("main").findall(".//activity")
-    activities = manifest("debug").findall(".//activity")
+    activities = manifest("offline").findall(".//activity")
     assert len(activities) == 1
     activity = activities[0]
     assert activity.get(A + "name") == ".MainActivity"

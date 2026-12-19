@@ -1,0 +1,38 @@
+package tv.tingmu.shell.online
+
+import android.view.KeyEvent
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.ExternalResource
+
+class OnlineLauncherTest {
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    @get:Rule(order = 0) val coldStart = object : ExternalResource() {
+        private var old: String? = null
+        private val prefs get() = instrumentation.targetContext.getSharedPreferences("online-home", 0)
+        override fun before() {
+            old = prefs.getString("last_card", null)
+            check(prefs.edit().remove("last_card").commit())
+            instrumentation.setInTouchMode(true)
+        }
+        override fun after() {
+            check(prefs.edit().putString("last_card", old).commit())
+        }
+    }
+    @get:Rule(order = 1) val screen = createAndroidComposeRule<OnlineActivity>()
+    private fun key(key: Int) { instrumentation.sendKeyDownUpSync(key); screen.waitForIdle() }
+
+    @Test fun firstRealDpadRightChoosesDouyinAndBackRestoresFocusWithoutGuestContent() {
+        screen.onNodeWithText("红果短剧").assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_RIGHT)
+        screen.onNodeWithText("抖音短剧").assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        screen.onNodeWithText("扫码登录抖音短剧").assertIsDisplayed()
+        screen.onNodeWithText("尚无经过验证的官方扫码入口").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_BACK)
+        screen.onNodeWithText("抖音短剧").assertIsFocused()
+    }
+}
