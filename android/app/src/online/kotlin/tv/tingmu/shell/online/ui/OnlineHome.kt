@@ -55,6 +55,7 @@ import androidx.tv.material3.Text
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import tv.tingmu.shell.online.OnlinePhase
 import tv.tingmu.shell.PlatformId
 
 private val Mint = Color(0xFF6FFAD6)
@@ -77,17 +78,20 @@ private fun PlatformId.spot() = if (this == PlatformId.HONGGUO) Spot.Hongguo els
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun OnlineHome(
+internal fun OnlineHome(
     selected: PlatformId,
     clock: String,
     onFocusPlatform: (PlatformId) -> Unit,
     onPlatform: (PlatformId) -> Unit,
     onSettings: () -> Unit,
+    phase: OnlinePhase = OnlinePhase.current,
 ) {
+    val displaySelection = phase.restored(selected.id)
+    val single = phase.cards.size == 1
     val left = remember { FocusRequester() }
     val right = remember { FocusRequester() }
     val settings = remember { FocusRequester() }
-    val initial = remember { selected.spot() }
+    val initial = remember(phase) { displaySelection.spot() }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val input = LocalInputModeManager.current
     var laidOut by remember { mutableStateOf(false) }
@@ -103,7 +107,7 @@ fun OnlineHome(
         if (windowFocused && laidOut && (!initialized || active == null)) {
             // Android can otherwise spend the first D-pad press only leaving touch mode.
             input.requestInputMode(InputMode.Keyboard)
-            ref(if (initialized) selected.spot() else initial).requestFocus()
+            ref(if (initialized) displaySelection.spot() else initial).requestFocus()
             initialized = true
         }
     }
@@ -112,9 +116,9 @@ fun OnlineHome(
         .focusRequester(ref(spot))
         .focusProperties {
             this.left = if (spot == Spot.Douyin) ref(Spot.Hongguo) else FocusRequester.Cancel
-            this.right = if (spot == Spot.Hongguo) ref(Spot.Douyin) else FocusRequester.Cancel
+            this.right = if (spot == Spot.Hongguo && !single) ref(Spot.Douyin) else FocusRequester.Cancel
             up = if (spot != Spot.Settings) ref(Spot.Settings) else FocusRequester.Cancel
-            down = if (spot == Spot.Settings) ref(selected.spot()) else FocusRequester.Cancel
+            down = if (spot == Spot.Settings) ref(displaySelection.spot()) else FocusRequester.Cancel
         }
         .onFocusChanged {
             if (it.isFocused) {
@@ -129,8 +133,8 @@ fun OnlineHome(
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Night), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
-            val cool = (active ?: selected.spot()) == Spot.Douyin ||
-                active == Spot.Settings && selected == PlatformId.DOUYIN
+            val cool = (active ?: displaySelection.spot()) == Spot.Douyin ||
+                active == Spot.Settings && displaySelection == PlatformId.DOUYIN
             drawRect(Brush.linearGradient(listOf(
                 if (cool) Color(0xFF05151D) else Color(0xFF061E22), Color(0xFF031216)
             )))
@@ -174,18 +178,30 @@ fun OnlineHome(
                 }
                 HomeText(clock, u.d(25))
             }
-            HomeText("选择短剧平台", u.d(46), Modifier.offset(u.d(57), u.d(143)), weight = FontWeight.Bold)
-            HomeText("需在所选平台完成官方登录", u.d(21), Modifier.offset(u.d(57), u.d(204)), Muted)
+            HomeText(if (single) "红果剧场" else "选择短剧平台", u.d(46), Modifier.offset(u.d(57), u.d(143)), weight = FontWeight.Bold)
+            HomeText(if (single) "请先通过红果官网扫码登录" else "需在所选平台完成官方登录", u.d(21), Modifier.offset(u.d(57), u.d(204)), Muted)
             Row(
                 Modifier.offset(u.d(g.LEFT), u.d(g.TOP)),
                 horizontalArrangement = Arrangement.spacedBy(u.d(g.GAP)),
             ) {
-                for (p in PlatformId.entries) {
+                for (p in phase.cards) {
                     val spot = p.spot()
                     PlatformTile(
                         p, active == spot, u, target(spot) { onFocusPlatform(p) },
                         onClick = { onPlatform(p) },
                     )
+                }
+            }
+            if (single) {
+                // This is static help, not a disabled second service or a second focus stop.
+                Column(
+                    Modifier.offset(u.d(g.LEFT + g.WIDTH + g.GAP + 45), u.d(g.TOP + 82)),
+                    verticalArrangement = Arrangement.spacedBy(u.d(14)),
+                ) {
+                    HomeText("用手机扫码登录", u.d(30), weight = FontWeight.Bold)
+                    HomeText("按确定，打开红果官网。", u.d(20), color = Muted)
+                    HomeText("只扫官网登录面板内的二维码。", u.d(20), color = Muted)
+                    HomeText("下载页上的安装码不是登录码。", u.d(20), color = Muted)
                 }
             }
             Row(
@@ -231,7 +247,7 @@ private fun PlatformTile(p: PlatformId, focused: Boolean, u: Units, focus: Modif
             .clip(pill).background(if (focused) Mint else Panel)
             .border(u.d(1), if (focused) Mint else Line, pill),
             contentAlignment = Alignment.Center) {
-            HomeText("检查入口", u.d(21), color = if (focused) Night else Ink, weight = FontWeight.Bold)
+            HomeText("打开官网", u.d(21), color = if (focused) Night else Ink, weight = FontWeight.Bold)
         }
     }
 }

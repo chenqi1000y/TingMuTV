@@ -26,6 +26,7 @@ import org.junit.Test
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import tv.tingmu.shell.PlatformId
+import tv.tingmu.shell.online.OnlinePhase
 import tv.tingmu.shell.online.OnlineActivity
 
 class OnlineHomeDeviceTest {
@@ -42,7 +43,7 @@ class OnlineHomeDeviceTest {
             screen.activity.setContent {
                 MaterialTheme {
                     var card by remember { mutableStateOf(PlatformId.HONGGUO) }
-                    OnlineHome(card, "09:30", { card = it }, { opened += it }, { settingsOpened++ })
+                    OnlineHome(card, "09:30", { card = it }, { opened += it }, { settingsOpened++ }, phase = OnlinePhase.BOTH)
                 }
             }
         }

@@ -35,7 +35,7 @@ private class DisplayWebView(context: Context) : WebView(context) {
 
 internal class OfficialLoginSession private constructor(
     val platform: PlatformId, val view: WebView, private val lease: Any,
-    private val fail: (OfficialLoginSession, String) -> Unit
+    val engine: LoginEngine, private val fail: (OfficialLoginSession, String) -> Unit
 ) {
     private val ui = Handler(Looper.getMainLooper())
     private val fixedDocumentUrl = modalDocument(platform)
@@ -50,13 +50,13 @@ internal class OfficialLoginSession private constructor(
         private set
 
     private fun failNow(text: String) {
-        if (live.get()) fail(this, text)
+        if (live.get()) fail(this, "$text\n${engine.summary}")
     }
     private fun failSoon(text: String) {
-        ui.post { if (live.get()) fail(this, text) }
+        ui.post { if (live.get()) fail(this, "$text\n${engine.summary}") }
     }
     private val loadDeadline = Runnable {
-        if (live.get() && !ready) failNow("官网网页未在 30 秒内显示。可重新打开，或改测另一平台。")
+        if (live.get() && !ready) failNow("H2-渲染超时：官网网页 30 秒内未显示。请检查网络后重新打开。")
     }
 
     private fun refusal(): WebResourceResponse = WebResourceResponse("text/plain", "UTF-8", 403, "Blocked",
@@ -66,9 +66,10 @@ internal class OfficialLoginSession private constructor(
     @Suppress("DEPRECATION")
     fun start() {
         // Profile already bound and verified before this constructor was created.
-        check(WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO))
-        WebViewCompat.setAudioMuted(view, true)
-        check(WebViewCompat.isAudioMuted(view))
+        engine.during("静音初始化") {
+            WebViewCompat.setAudioMuted(view, true)
+            check(WebViewCompat.isAudioMuted(view))
+        }
         val browserAgent = view.settings.userAgentString
         view.apply {
             isFocusable = false
@@ -126,8 +127,8 @@ internal class OfficialLoginSession private constructor(
                             ByteArrayInputStream(doc.bytes))
                     } catch (e: PageRefusal) {
                         failSoon(e.reasonForTv); refusal()
-                    } catch (_: IOException) {
-                        failSoon("官网网页加载失败。请检查电视网络后重试。"); refusal()
+                    } catch (e: IOException) {
+                        failSoon("H2-官网连接：${loginErrorKind(e)}。可检查设备网络后重试。"); refusal()
                     } catch (_: RuntimeException) {
                         failSoon("无法安全加载此网页。"); refusal()
                     } finally { call.compareAndSet(current, null) }
@@ -160,15 +161,15 @@ internal class OfficialLoginSession private constructor(
                 override fun onReceivedHttpAuthRequest(v: WebView?, h: HttpAuthHandler, host: String?, realm: String?) = h.cancel()
                 override fun onReceivedClientCertRequest(v: WebView?, request: ClientCertRequest) = request.cancel()
                 override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
-                    if (r.isForMainFrame) failSoon("系统 WebView 未能显示官网网页。")
+                    if (r.isForMainFrame) failSoon("H2-渲染：网页未显示（WebView 错误 ${e.errorCode}）。")
                 }
                 override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
-                    if (live.get()) fail(this@OfficialLoginSession, "系统 WebView 已停止，请重试。")
+                    failNow("H2-渲染：WebView 进程已结束，可重新打开。")
                     return true
                 }
             }
             ui.postDelayed(loadDeadline, 30_000)
-            loadUrl(this@OfficialLoginSession.fixedDocumentUrl)
+            engine.during("网页导航") { loadUrl(this@OfficialLoginSession.fixedDocumentUrl) }
         }
     }
 
@@ -189,10 +190,14 @@ internal class OfficialLoginSession private constructor(
             if (buttons.length !== 1) return false;
             buttons[0].click(); return true;
         })()"""
-        view.evaluateJavascript(script) { result ->
+        try { view.evaluateJavascript(script) { result ->
             if (live.get()) message = if (result == "true")
                 "已按官网的登录按钮。只扫「扫码登录」面板内的码；若未显示，请勿扫码。观看仍锁定。"
-            else "未找到唯一可见的官网登录按钮。可重新加载；不要扫页面里的其他二维码。"
+            else "H2-登录面板：未找到唯一登录按钮。可重新加载；不要扫其他二维码。"
+        } } catch (e: RuntimeException) {
+            failNow("H2-登录面板：${loginErrorKind(e)}。")
+        } catch (e: LinkageError) {
+            failNow("H2-登录面板：${loginErrorKind(e)}。")
         }
     }
 
@@ -208,26 +213,44 @@ internal class OfficialLoginSession private constructor(
             (view.parent as? ViewGroup)?.removeView(view)
             view.stopLoading(); view.onPause(); view.destroy()
             SiteWebViewIsolation.releaseWriter(platform, lease)
-        } catch (_: RuntimeException) { }
+        } catch (_: RuntimeException) { } catch (_: LinkageError) { }
     }
 
     companion object {
         fun open(context: Context, platform: PlatformId,
                  fail: (OfficialLoginSession, String) -> Unit): OfficialLoginSession {
-            check(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) { "系统 WebView 不支持独立站点配置。" }
-            val lease = checkNotNull(SiteWebViewIsolation.reserveWriter(platform)) { "当前站点正在清理或已被打开。" }
+            val pkg = probeEnginePart { WebViewCompat.getCurrentWebViewPackage(context) }
+            val engine = LoginEngine(pkg?.packageName, pkg?.versionName,
+                probeEnginePart { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) },
+                probeEnginePart { WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO) })
+            engine.requireSupported()
+            val lease = SiteWebViewIsolation.reserveWriter(platform) ?: throw LoginSetupFailure(
+                "H2-站点占用：" + (if (SiteWebViewIsolation.isClearing(platform)) "清理尚未结束。" else "已有网页占用。") +
+                    "稍后再试。\n${engine.summary}"
+            )
             var v: WebView? = null
+            fun abort() {
+                // If teardown cannot be verified, retain the lease. Never risk a second writer.
+                try {
+                    v?.destroy()
+                    SiteWebViewIsolation.releaseWriter(platform, lease)
+                } catch (_: RuntimeException) { } catch (_: LinkageError) { }
+            }
             try {
-                WebView.setWebContentsDebuggingEnabled(false)
-                val fresh = DisplayWebView(context)
+                val fresh = engine.during("创建内核") {
+                    WebView.setWebContentsDebuggingEnabled(false)
+                    DisplayWebView(context)
+                }
                 v = fresh
-                WebViewCompat.setProfile(fresh, platform.webProfile()) // first call on this instance
-                check(WebViewCompat.getProfile(fresh).name == platform.webProfile())
-                return OfficialLoginSession(platform, fresh, lease, fail)
-            } catch (e: Exception) {
-                v?.destroy(); SiteWebViewIsolation.releaseWriter(platform, lease); throw e
+                engine.during("绑定隔离") {
+                    WebViewCompat.setProfile(fresh, platform.webProfile()) // first call on this instance
+                    check(WebViewCompat.getProfile(fresh).name == platform.webProfile())
+                }
+                return OfficialLoginSession(platform, fresh, lease, engine, fail)
+            } catch (e: RuntimeException) {
+                abort(); throw e
             } catch (e: LinkageError) {
-                v?.destroy(); SiteWebViewIsolation.releaseWriter(platform, lease); throw e
+                abort(); throw e
             }
         }
     }

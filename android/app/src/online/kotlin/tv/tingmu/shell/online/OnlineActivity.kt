@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.viewinterop.AndroidView
+import tv.tingmu.shell.online.viewer.LoginSetupFailure
 import tv.tingmu.shell.online.viewer.OfficialLoginSession
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -60,8 +61,7 @@ class OnlineActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("online-home", MODE_PRIVATE)
-        val initial = PlatformId.entries.find { it.id == (prefs.all["last_card"] as? String) }
-            ?: PlatformId.HONGGUO
+        val initial = OnlinePhase.current.restored(prefs.all["last_card"] as? String)
         entry = OnlineEntry(initial)
         publish()
         setContent {
@@ -97,6 +97,7 @@ class OnlineActivity : ComponentActivity() {
                         OnlineHome(
                             selected = f.platform,
                             clock = clock,
+                            phase = entry.phase,
                             onFocusPlatform = {
                                 if (entry.platform != it) {
                                     entry.select(it)
@@ -131,7 +132,7 @@ class OnlineActivity : ComponentActivity() {
                         val approval = f.hongguoClearApproval
                         if (approval != null) {
                             TvNoticePanel("清理红果本机站点数据？",
-                                "仅清理本应用的红果网页数据。不等于官网退出登录，不删除本机历史、收藏或抖音数据。",
+                                "仅清理本应用的红果网页数据。不等于官网退出登录，不会删除本机历史和收藏。",
                                 "确认清理", { confirmHongguoLocalClear(approval) }, back, backLabel = "取消")
                         } else {
                             val isHongguo = f.platform == PlatformId.HONGGUO
@@ -154,14 +155,20 @@ class OnlineActivity : ComponentActivity() {
                                 else null)
                         }
                     }
-                    OnlineScreen.EXIT -> TvNoticePanel("退出厅幕 TV？", "返回可继续选择平台。",
+                    OnlineScreen.EXIT -> TvNoticePanel("退出厅幕 TV？", "返回可继续使用厅幕 TV。",
                         "退出应用", { finish() }, back)
                 }
             }
         }
     }
     private fun openOfficial(platform: PlatformId) {
-        if (!entry.enterOfficialLogin(platform)) return
+        if (!entry.enterOfficialLogin(platform)) {
+            if (platform == PlatformId.HONGGUO && entry.hongguoClearBusy && entry.screen == OnlineScreen.ACCESS) {
+                closeOfficial()
+                officialError = "H2-站点占用：本机数据仍在清理。结束后选择「打开官方网页」，无需退出应用。"
+            }
+            return
+        }
         closeOfficial()
         // Do not include a live vendor code in Android screenshots or task switcher previews.
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -173,7 +180,10 @@ class OnlineActivity : ComponentActivity() {
                 }
             }
             // Set ownership first: even a synchronous provider callback may revoke this host.
-            official?.start()
+            official?.let { session -> session.engine.during("配置内核") { session.start() } }
+        } catch (e: LoginSetupFailure) {
+            closeOfficial()
+            officialError = e.safeReport
         } catch (_: RuntimeException) {
             closeOfficial()
             officialError = "无法安全打开官网。电视须支持独立 WebView 配置和网页静音；若正在清理站点，请稍后重试。"
@@ -246,6 +256,7 @@ private fun OfficialDocumentPanel(site: OfficialLoginSession, reload: () -> Unit
                 Choice("返回", u, onClick = back)
                 Label("${site.platform.label} · 官网网页", u.d(30), Muted)
             }
+            Label(site.engine.summary, u.d(24), Muted, lines = 2)
             Label(site.message, u.d(28), Muted, lines = 2)
             Label(if (site.platform == PlatformId.HONGGUO)
                 "不要扫下载页上的下载码。等官方「扫码登录」面板出现，再用红果短剧 App 扫码。"

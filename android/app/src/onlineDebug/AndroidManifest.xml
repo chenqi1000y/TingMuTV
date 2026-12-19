@@ -1,0 +1,15 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Online Debug is also installed on MuMu/ordinary Android launchers.
+         Release and the archived offline build keep the required TV feature. -->
+    <uses-feature android:name="android.software.leanback" android:required="false"
+        tools:node="replace" />
+    <application android:label="厅幕 TV · 红果测试" tools:replace="android:label">
+        <activity android:name=".online.OnlineActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

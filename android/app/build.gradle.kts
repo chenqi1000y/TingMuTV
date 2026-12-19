@@ -39,7 +39,16 @@ androidComponents {
         it.enable = false
     }
     onVariants(selector().withFlavor("access" to "online").withBuildType("debug")) {
-        it.applicationId.set("tv.tingmu.app.debug")
+        it.applicationId.set("tv.tingmu.app.hongguo.debug")
+        val buildCode = providers.gradleProperty("tingmuOnlineDebugVersionCode").orNull
+        if (buildCode != null) {
+            val code = buildCode.toInt()
+            require(code in 2..2_100_000_000) { "Invalid online Debug version code" }
+            it.outputs.forEach { output ->
+                output.versionCode.set(code)
+                output.versionName.set("0.2.0-test.$code")
+            }
+        }
     }
     // No release signing configuration until the owner's release identity is available.
 }

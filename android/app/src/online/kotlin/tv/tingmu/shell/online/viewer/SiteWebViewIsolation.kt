@@ -36,6 +36,10 @@ internal object SiteWebViewIsolation {
 
     // Main-thread process-wide lease: rotation/new activities cannot race an asynchronous clear.
     private val writers = mutableMapOf<PlatformId, Any>()
+    fun isClearing(platform: PlatformId): Boolean {
+        mainThread()
+        return eraser.busy(platform)
+    }
     fun reserveWriter(platform: PlatformId): Any? {
         mainThread()
         if (eraser.busy(platform) || platform in writers) return null
