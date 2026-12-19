@@ -476,6 +476,96 @@ start_tv_emulator() {
   return 1
 }
 
+launch_failure() {
+  # All callers use fixed or locally classified codes, never shell/device content.
+  record "LEANBACK_COLD_LAUNCH=FAILED reason=$1"
+  return 1
+}
+
+verify_cold_launch_report() {
+  local component="$1"
+  awk -v expected="$component" '
+    { sub(/\r$/, ""); sub(/[[:space:]]+$/, ""); sub(/^[[:space:]]+/, "") }
+    /^Error([:[:space:]]|$)|^Exception[:[:space:]]|^Warning: Activity not started/ { bad++ }
+    /^Status:/ { statuses++; if ($0 == "Status: ok") ok++; if ($0 == "Status: timeout") timeout++ }
+    /^LaunchState:/ { states++; if ($0 == "LaunchState: COLD") cold++ }
+    /^Activity:/ { targets++; if ($0 == "Activity: " expected) matched++ }
+    $0 == "Complete" { done++ }
+    END {
+      if (bad) print "reported_launch_error"
+      else if (timeout) print "android_launch_timeout"
+      else if (statuses != 1 || ok != 1 || done != 1) print "launch_completion_unverified"
+      else if (states != 1 || cold != 1) print "launch_not_cold"
+      else if (targets != 1 || matched != 1) print "launched_activity_mismatch"
+      else print "verified"
+    }
+  '
+}
+
+top_activity_matches() {
+  local component="$1"
+  a shell dumpsys -t 6 activity activities 2>/dev/null | awk -v expected="$component" '
+    $1 == "ResumedActivity:" {
+      seen++
+      if ($2 ~ /^ActivityRecord\{/ && $3 ~ /^u[0-9]+$/ && $4 == expected) target++
+    }
+    END { exit !(seen == 1 && target == 1) }
+  '
+}
+
+launch_leanback_cold() {
+  local component expected="$package/$launcher" report reason attempt pre_pid
+  local code=0 live_pid
+  local intent=(-a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER -p "$package")
+  # Resolve through the installed MAIN+LEANBACK filter, as Android's Leanback
+  # getLaunchIntent does. A blind explicit intent alone proves no manifest launcher.
+  component=$(a shell cmd package resolve-activity --components --user current "${intent[@]}" 2>/dev/null | tr -d '\r') || {
+    launch_failure resolve_command_failed; return 1
+  }
+  if [[ "$component" != "$expected" ]]; then launch_failure tv_filter_did_not_resolve_to_expected_activity; return 1; fi
+  record 'LEANBACK_RESOLUTION=VERIFIED package_restricted_main_and_leanback_filter'
+  if ! a shell am force-stop --user current "$package" >/dev/null 2>&1; then launch_failure force_stop_failed; return 1; fi
+  if ! a shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 ||
+     ! a shell wm dismiss-keyguard >/dev/null 2>&1; then launch_failure display_not_ready; return 1; fi
+  pre_pid=$(a shell pidof "$package" 2>&1 | tr -d '\r') || code=$?
+  # Toybox pidof returns 1 with no match and no output. A running process,
+  # unavailable adb shell, or malformed result does not establish a cold launch.
+  if [[ "$code" != 1 || -n "$pre_pid" ]]; then launch_failure prelaunch_process_absence_unverified; return 1; fi
+
+  # With MAIN+LEANBACK still attached, start the component that was actually
+  # resolved and checked. Implicit activity starts require CATEGORY_DEFAULT,
+  # which the official TV launcher filter need not (and does not) declare.
+  code=0
+  report=$(a shell am start -W --user current -f 0x10000000 "${intent[@]}" -n "$component" 2>&1) || code=$?
+  if (( code != 0 )); then
+    reason=launch_command_failed
+    if (( code == 124 )); then reason=adb_launch_command_timeout
+    elif grep -Fqi 'unable to resolve' <<< "$report"; then reason=launch_intent_unresolved
+    elif grep -Eiq 'Error type 3|Activity class .* does not exist' <<< "$report"; then reason=activity_not_found
+    elif grep -Eiq 'SecurityException|Permission Denial|not exported' <<< "$report"; then reason=launch_permission_refused
+    fi
+    launch_failure "$reason"; return 1
+  fi
+  reason=$(verify_cold_launch_report "$component" <<< "$report") || {
+    launch_failure launch_receipt_parse_failed; return 1
+  }
+  if [[ "$reason" != verified ]]; then launch_failure "$reason"; return 1; fi
+
+  reason=top_resumed_activity_unverified
+  for attempt in {1..8}; do
+    if top_activity_matches "$component"; then
+      reason=resumed_app_process_missing_or_invalid
+      if live_pid=$(a shell pidof "$package" 2>/dev/null | tr -d '\r') &&
+         [[ "$live_pid" =~ ^[1-9][0-9]*$ ]]; then
+        record 'LEANBACK_COLD_LAUNCH=VERIFIED status_ok cold_launch expected_top_activity app_process_running'
+        return 0
+      fi
+    fi
+    sleep 1
+  done
+  launch_failure "$reason"
+}
+
 run_tv() {
   local app=artifacts/runtime/apk/TingMuTV-online-debug.apk
   local test_apk=artifacts/runtime/test/TingMuTV-online-debug-androidTest.apk
@@ -526,17 +616,7 @@ run_tv() {
     grep -Fx "instrumentation:$test_package/$runner (target=$package)"
 
   stage=leanback_cold_launch
-  a shell am force-stop "$package"
-  a shell input keyevent KEYCODE_WAKEUP
-  a shell wm dismiss-keyguard
-  a shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
-    -c android.intent.category.LEANBACK_LAUNCHER -p "$package" > "$tv_dir/resolve.log"
-  tr -d '\r' < "$tv_dir/resolve.log" | grep -Fx "$package/$launcher"
-  a shell am start -W -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER \
-    -p "$package" > "$tv_dir/start.log"
-  tr -d '\r' < "$tv_dir/start.log" | grep -Fx 'Status: ok'
-  a shell pidof "$package" >/dev/null
-  record 'exact APK installation, TV launcher resolution and cold launch: pass'
+  launch_leanback_cold
 
   stage=home_screenshot
   cold_home_screenshot
