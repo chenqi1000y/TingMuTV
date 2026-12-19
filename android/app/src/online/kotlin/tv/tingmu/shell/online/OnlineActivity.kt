@@ -10,12 +10,17 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Text
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
@@ -24,11 +29,14 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import tv.tingmu.shell.PlatformId
+import tv.tingmu.shell.online.viewer.ProfileProbe
+import tv.tingmu.shell.online.viewer.SiteWebViewIsolation
 import tv.tingmu.shell.ui.*
 
 private data class Frame(
     val screen: OnlineScreen, val platform: PlatformId, val connected: Boolean,
-    val active: Boolean, val pending: ProbeTicket?, val result: EndpointResult?
+    val active: Boolean, val pending: ProbeTicket?, val result: EndpointResult?,
+    val isolationPending: IsolationTicket?, val isolationResult: ProfileProbe?
 )
 private val probeSlots = Semaphore(2)
 
@@ -60,6 +68,14 @@ class OnlineActivity : ComponentActivity() {
                     withContext(Dispatchers.IO) { OfficialEndpointProbe.check(ticket.platform) }
                 }
                 entry.received(ticket, status)
+                publish()
+            }
+            LaunchedEffect(f.isolationPending) {
+                val ticket = f.isolationPending ?: return@LaunchedEffect
+                // Explicit TV action only; allow the pending frame before initializing WebView.
+                // Do not move this operation to an I/O worker: profile calls require the main thread.
+                withFrameNanos {}
+                entry.checkIsolation(ticket) { SiteWebViewIsolation.probe(this@OnlineActivity, it) }
                 publish()
             }
             MaterialTheme {
@@ -103,9 +119,18 @@ class OnlineActivity : ComponentActivity() {
                         }
                         TvLoginFrame(f.platform, info,
                             if (f.connected) LoginNotice.Unsupported else LoginNotice.Offline,
-                            { entry.retry(); publish() }, back) {
-                            // No fake/auth QR, browser homepage, media elements or sample catalog.
-                            Text("尚无经过验证的官方扫码入口", color = Muted)
+                            { entry.retry(); publish() }, back,
+                            secondaryAction = TvPanelAction("检查站点隔离") { entry.requestIsolationCheck(); publish() }) {
+                            // Text only: the blank diagnostic WebView is never attached to this region.
+                            val status = when (f.isolationResult) {
+                                ProfileProbe.ISOLATED -> "已验证独立 WebView 配置；这不是扫码授权。"
+                                ProfileProbe.UNSUPPORTED -> "此设备不支持独立 WebView 配置，观看仍锁定。"
+                                ProfileProbe.BUSY -> "此站点配置正忙，请稍后重试。"
+                                ProfileProbe.FAILED -> "未能验证独立 WebView 配置，观看仍锁定。"
+                                null -> if (f.isolationPending != null) "正在检查本机配置…"
+                                    else "尚未检查本机站点隔离。"
+                            }
+                            AccessStatus(status)
                         }
                     }
                     OnlineScreen.SETTINGS -> TvNoticePanel("设置", "请使用电视系统设置调整网络。自建更新服务尚未配置。",
@@ -117,7 +142,8 @@ class OnlineActivity : ComponentActivity() {
         }
     }
     private fun publish() {
-        frame = Frame(entry.screen, entry.platform, entry.connected, entry.active, entry.pending, entry.result)
+        frame = Frame(entry.screen, entry.platform, entry.connected, entry.active, entry.pending, entry.result,
+            entry.isolationPending, entry.isolationResult)
     }
     private fun syncNetwork() {
         val network = connectivity.activeNetwork
@@ -141,5 +167,18 @@ class OnlineActivity : ComponentActivity() {
     override fun onDestroy() {
         entry.viewer.dispose()
         super.onDestroy()
+    }
+}
+
+@Composable
+private fun AccessStatus(isolation: String) {
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        // The region of TvLoginFrame has LOGIN_REGION reference units of width.
+        val u = Units(maxWidth / TvGuide.LOGIN_REGION)
+        Column(horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(u.d(24))) {
+            Label("尚无经过验证的官方扫码入口", u.d(34), Muted)
+            Label(isolation, u.d(31), Muted, lines = 3)
+        }
     }
 }

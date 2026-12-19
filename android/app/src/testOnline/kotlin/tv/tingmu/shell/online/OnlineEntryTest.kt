@@ -3,6 +3,7 @@ package tv.tingmu.shell.online
 import org.junit.Assert.*
 import org.junit.Test
 import tv.tingmu.shell.PlatformId
+import tv.tingmu.shell.online.viewer.ProfileProbe
 import tv.tingmu.shell.watch.WatchEntry
 import tv.tingmu.shell.viewer.GuardedViewer
 
@@ -72,5 +73,78 @@ class OnlineEntryTest {
         shell.network(true); shell.retry()
         assertNull(shell.login)
         assertNotNull(shell.pending)
+    }
+
+    @Test fun isolationIsAnExplicitSiteLocalDiagnosticEvenWhenOffline() {
+        val shell = OnlineEntry(hg)
+        shell.foreground(true)
+        shell.requestIsolationCheck()
+        assertNull(shell.isolationPending)
+        shell.enter(dy)
+        assertNull(shell.pending)
+        assertNull(shell.isolationPending)
+        shell.requestIsolationCheck()
+        val ticket = requireNotNull(shell.isolationPending)
+        shell.requestIsolationCheck()
+        assertSame(ticket, shell.isolationPending)
+        var probes = 0
+        shell.checkIsolation(ticket) {
+            assertEquals(dy, it)
+            probes++
+            ProfileProbe.ISOLATED
+        }
+        shell.checkIsolation(ticket) { error("consumed ticket") }
+        assertEquals(1, probes)
+        assertEquals(ProfileProbe.ISOLATED, shell.isolationResult)
+        assertNull(shell.pending)
+        assertNull(shell.login)
+        assertEquals(OnlineScreen.ACCESS, shell.screen)
+    }
+
+    @Test fun allIsolationResultsLeaveOfficialLoginAndWatchLocked() {
+        for (result in ProfileProbe.entries) {
+            val shell = active()
+            shell.enter(hg)
+            shell.received(requireNotNull(shell.pending), EndpointResult.ANSWERED)
+            shell.requestIsolationCheck()
+            shell.checkIsolation(requireNotNull(shell.isolationPending)) { result }
+            assertEquals(result, shell.isolationResult)
+            assertEquals(EndpointResult.ANSWERED, shell.result)
+            assertNull(shell.login)
+            assertNull(shell.viewer.showLogin(officialEntry(hg)))
+            for (entry in WatchEntry.entries) {
+                assertNull(shell.viewer.openWatch(entry, officialEntry(hg)))
+            }
+        }
+    }
+
+    @Test fun platformChangeBackAndBackgroundRejectStaleIsolationBeforeTouchingWebView() {
+        for (disrupt in listOf<(OnlineEntry) -> Unit>(
+            { it.select(dy) }, { it.back() }, { it.foreground(false) },
+            { it.network(false) }
+        )) {
+            val shell = active()
+            shell.enter(hg)
+            shell.requestIsolationCheck()
+            val stale = requireNotNull(shell.isolationPending)
+            disrupt(shell)
+            shell.checkIsolation(stale) { error("stale ticket started WebView") }
+            assertNull(shell.isolationPending)
+            assertNull(shell.isolationResult)
+        }
+    }
+
+    @Test fun capabilityResultCannotLeakAcrossARecursivelyInvalidatedRoute() {
+        val shell = active()
+        shell.enter(hg)
+        shell.requestIsolationCheck()
+        shell.checkIsolation(requireNotNull(shell.isolationPending)) {
+            shell.back()
+            shell.enter(dy)
+            shell.requestIsolationCheck()
+            ProfileProbe.ISOLATED
+        }
+        assertEquals(dy, shell.isolationPending?.platform)
+        assertNull(shell.isolationResult)
     }
 }

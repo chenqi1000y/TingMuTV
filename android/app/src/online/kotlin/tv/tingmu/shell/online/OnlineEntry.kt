@@ -2,11 +2,13 @@ package tv.tingmu.shell.online
 
 import java.net.URI
 import tv.tingmu.shell.PlatformId
+import tv.tingmu.shell.online.viewer.ProfileProbe
 import tv.tingmu.shell.viewer.GuardedViewer
 import tv.tingmu.shell.viewer.SurfaceId
 
 internal enum class OnlineScreen { HOME, ACCESS, SETTINGS, EXIT }
 internal class ProbeTicket(val platform: PlatformId)
+internal class IsolationTicket(val platform: PlatformId)
 
 /** Single UI-thread route owner. The official adapter may wire a verified login-only URI,
  * ViewerPages, IsolatedViewerFactory and OfficialWatchEvidence into the existing GuardedViewer.
@@ -27,6 +29,10 @@ internal class OnlineEntry(
     var pending: ProbeTicket? = null
         private set
     var result: EndpointResult? = null
+        private set
+    var isolationPending: IsolationTicket? = null
+        private set
+    var isolationResult: ProfileProbe? = null
         private set
     var login: SurfaceId? = null
         private set
@@ -56,7 +62,8 @@ internal class OnlineEntry(
         retry()
     }
     fun retry() {
-        if (screen != OnlineScreen.ACCESS || !active || !connected || pending != null || login != null) return
+        if (screen != OnlineScreen.ACCESS || !active || !connected || pending != null || login != null ||
+            isolationPending != null) return
         result = null
         // Never offer the public home page as a login-only page; use only the adapter's explicit route.
         login = loginOnly(platform)?.let(viewer::showLogin)
@@ -67,6 +74,22 @@ internal class OnlineEntry(
             !active || !connected) return
         pending = null
         result = response
+    }
+    /** Explicit device-capability check; deliberately works without a network connection. */
+    fun requestIsolationCheck() {
+        if (!active || screen != OnlineScreen.ACCESS || login != null || isolationPending != null) return
+        isolationResult = null
+        isolationPending = IsolationTicket(platform)
+    }
+    fun checkIsolation(ticket: IsolationTicket, inspect: (PlatformId) -> ProfileProbe) {
+        fun current() = active && screen == OnlineScreen.ACCESS && login == null &&
+            platform == ticket.platform && isolationPending === ticket
+        if (!current()) return
+        val observed = inspect(ticket.platform)
+        if (!current()) return
+        isolationPending = null
+        isolationResult = observed
+        // No call to viewer, authorization evidence, retry(), or website navigation here.
     }
     fun settings() {
         if (screen == OnlineScreen.HOME) screen = OnlineScreen.SETTINGS
@@ -81,6 +104,8 @@ internal class OnlineEntry(
     private fun clearAttempt() {
         pending = null
         result = null
+        isolationPending = null
+        isolationResult = null
         login = null
     }
 }

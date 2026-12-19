@@ -35,4 +35,27 @@ class OnlineLauncherTest {
         key(KeyEvent.KEYCODE_BACK)
         screen.onNodeWithText("抖音短剧").assertIsFocused()
     }
+
+    @Test fun explicitDpadActionReportsDeviceCapabilityButDoesNotOpenLogin() {
+        screen.onNodeWithText("红果短剧").assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        screen.onNodeWithText("扫码登录红果短剧").assertIsDisplayed()
+        screen.onNodeWithText("尚未检查本机站点隔离。").assertIsDisplayed()
+        screen.onNodeWithText("返回").assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_DOWN)
+        screen.onNodeWithText("检查站点隔离").assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        val terminal = listOf("已验证独立 WebView 配置；这不是扫码授权。",
+            "此设备不支持独立 WebView 配置，观看仍锁定。",
+            "此站点配置正忙，请稍后重试。",
+            "未能验证独立 WebView 配置，观看仍锁定。")
+            .map { hasText(it) }.reduce { a, b -> a or b }
+        screen.waitUntil(timeoutMillis = 10_000) {
+            screen.onAllNodes(terminal).fetchSemanticsNodes().size == 1
+        }
+        screen.onNode(terminal).assertIsDisplayed()
+        screen.onNodeWithText("尚无经过验证的官方扫码入口").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_BACK)
+        screen.onNodeWithText("红果短剧").assertIsFocused()
+    }
 }
