@@ -132,8 +132,16 @@ class OnlineActivity : ComponentActivity() {
                             AccessStatus(status, isHongguo)
                         }
                     }
-                    OnlineScreen.SETTINGS -> TvNoticePanel("设置", "请使用电视系统设置调整网络。自建更新服务尚未配置。",
-                        "检查当前网络", { syncNetwork(); entry.back(); entry.enter(entry.platform); publish() }, back)
+                    OnlineScreen.SETTINGS -> {
+                        var checkedAt by remember { mutableStateOf<String?>(null) }
+                        val local = if (f.connected) "已检测到联网能力；这不代表官网可达。" else "未检测到可用网络。"
+                        val checked = checkedAt?.let { "上次手动检查：$it。" }.orEmpty()
+                        TvNoticePanel("设置", "本机网络：$local$checked 请使用电视系统设置调整网络。自建更新服务尚未配置。",
+                            "检查当前网络", {
+                                syncNetwork()
+                                checkedAt = DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date())
+                            }, back)
+                    }
                     OnlineScreen.EXIT -> TvNoticePanel("退出厅幕 TV？", "返回可继续选择平台。",
                         "退出应用", { finish() }, back)
                 }

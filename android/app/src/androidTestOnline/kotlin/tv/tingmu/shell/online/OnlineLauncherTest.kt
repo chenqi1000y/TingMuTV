@@ -112,5 +112,20 @@ class OnlineLauncherTest {
         screen.onNodeWithText("暂时无需用手机扫码").assertIsDisplayed()
         key(KeyEvent.KEYCODE_BACK)
         verifyHomeFocus("hongguo")
+
+        key(KeyEvent.KEYCODE_DPAD_UP)
+        screen.onNodeWithTag("onhome-settings").assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        screen.onNodeWithText("返回").assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_LEFT)
+        val refresh = screen.onNodeWithText("检查当前网络")
+        refresh.assertIsFocused()
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        refresh.assertIsFocused()
+        screen.onNodeWithText("上次手动检查：", substring = true).assertIsDisplayed()
+        screen.onNode(hasText("已检测到联网能力；这不代表官网可达。", substring = true) or
+            hasText("未检测到可用网络。", substring = true)).assertIsDisplayed()
+        key(KeyEvent.KEYCODE_BACK)
+        verifyHomeFocus("hongguo")
     }
 }
