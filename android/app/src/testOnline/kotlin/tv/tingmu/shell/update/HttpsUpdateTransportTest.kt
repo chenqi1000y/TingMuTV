@@ -26,15 +26,21 @@ class HttpsUpdateTransportTest {
             HttpsUpdateTransport.isolatedClient().newBuilder().addInterceptor { handler(it) }.build()
         }!!
     private fun response(request: Request, code: Int = 200, bytes: ByteArray = byteArrayOf(),
-                         headers: List<Pair<String, String>> = emptyList(), body: ResponseBody? = null): Response =
-        Response.Builder().request(request).code(code).protocol(Protocol.HTTP_1_1).message("fixture")
+                         headers: List<Pair<String, String>> = emptyList(), body: ResponseBody? = null,
+                         protocol: Protocol = Protocol.HTTP_1_1): Response =
+        Response.Builder().request(request).code(code).protocol(protocol).message("fixture")
             .apply { headers.forEach { (k,v) -> addHeader(k, v) } }.body(body ?: bytes.toResponseBody()).build()
 
     private class Watched(private val data: ByteArray): ResponseBody() {
         var closed = false
+        var reads = 0
         override fun contentType(): MediaType? = null
         override fun contentLength(): Long = -1
         private val source = object : ForwardingSource(Buffer().write(data)) {
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                reads++
+                return super.read(sink, byteCount)
+            }
             override fun close() { closed = true; super.close() }
         }.buffer()
         override fun source() = source
@@ -129,6 +135,58 @@ class HttpsUpdateTransportTest {
             listOf("Content-Length" to n,"Content-Length" to n),
             listOf("Transfer-Encoding" to "chunked","Content-Length" to n))
         for (h in headers) assertEquals(ReleaseReply.Failed, fixture { response(it.request(),bytes=json.toByteArray(),headers=h) }.get(meta))
+    }
+
+    @Test fun ambiguousOrUnsupportedTransferEncodingFailsBeforeReadingEitherBody() {
+        val invalid = listOf(
+            listOf(""), listOf("identity"), listOf("unknown"),
+            listOf("chunked", "chunked"), listOf("chunked, chunked"),
+            listOf("chunked, unknown")
+        )
+        for (values in invalid) {
+            val headers = values.map { "Transfer-Encoding" to it }
+            for (declareLength in listOf(false, true)) {
+                fun framing(size: Int) = if (declareLength) headers + ("Content-Length" to size.toString()) else headers
+                val b = Watched(byteArrayOf(1, 2, 3))
+                val d = fixture { response(it.request(), headers = framing(3), body = b) }
+                assertEquals(values.toString(), DownloadReply.Failed,
+                    d.get(file, UpdateCancel()))
+                assertTrue(b.closed)
+                assertEquals(0, b.reads)
+                val metadataBytes = json.toByteArray()
+                val body = Watched(metadataBytes)
+                val m = fixture { response(it.request(), headers = framing(metadataBytes.size), body = body) }
+                assertEquals(values.toString(), ReleaseReply.Failed, m.get(meta))
+                assertTrue(body.closed)
+                assertEquals(0, body.reads)
+            }
+        }
+    }
+
+    @Test fun acceptsSingleHttp11ChunkedAndLengthlessHttp2ButRejectsChunkedOutsideHttp11() {
+        val chunked = listOf("Transfer-Encoding" to "Chunked")
+        val framing = listOf(Triple(Protocol.HTTP_1_1, chunked, true),
+            Triple(Protocol.HTTP_2, emptyList(), true),
+            Triple(Protocol.HTTP_1_0, chunked, false),
+            Triple(Protocol.HTTP_2, chunked, false))
+        for ((protocol, headers, expected) in framing) {
+            val m = fixture { response(it.request(), bytes = json.toByteArray(), headers = headers, protocol = protocol) }
+            assertEquals(expected, m.get(meta) is ReleaseReply.Found)
+            val t = fixture { response(it.request(), bytes = byteArrayOf(2, 3), headers = headers, protocol = protocol) }
+            val download = t.get(file, UpdateCancel())
+            if (expected) assertArrayEquals(byteArrayOf(2, 3), (download as DownloadReply.Body).bytes.use { it.readBytes() })
+            else assertEquals(DownloadReply.Failed, download)
+        }
+    }
+
+    @Test fun acceptsOmittedContentTypeButRejectsAnExplicitNonJsonOrNonUtf8Type() {
+        val valid = listOf(emptyList(), listOf("application/json"), listOf("Application/Json; charset=\"UTF-8\""))
+        val invalid = listOf(listOf("text/plain"), listOf("application/json; charset=ISO-8859-1"),
+            listOf("application/json", "application/json"))
+        for (types in valid + invalid) {
+            val t = fixture { response(it.request(), bytes = json.toByteArray(), headers = types.map { "Content-Type" to it }) }
+            assertEquals(types.toString(), types in valid, t.get(meta) is ReleaseReply.Found)
+        }
     }
 
     @Test fun apkRedirectsOnlyReturnApprovedExactHttpsTargetsNoAutomaticFollow() {

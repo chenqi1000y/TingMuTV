@@ -6,6 +6,7 @@ import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import java.io.ByteArrayOutputStream
@@ -167,9 +168,13 @@ internal class HttpsUpdateTransport private constructor(
     private fun Response.fullBodyLength(max: Long): Long? {
         require(headers.values("Content-Encoding").let { it.isEmpty() || (it.size == 1 && it[0].equals("identity", true)) })
         require(headers.values("Content-Range").isEmpty())
+        val transfer = headers.values("Transfer-Encoding")
+        if (transfer.isNotEmpty()) {
+            require(protocol == Protocol.HTTP_1_1 && transfer.singleOrNull()?.equals("chunked", true) == true)
+        }
         val lengths = headers.values("Content-Length")
         if (lengths.isEmpty()) return null
-        require(lengths.size == 1 && headers.values("Transfer-Encoding").isEmpty())
+        require(lengths.size == 1 && transfer.isEmpty())
         val size = lengths.single()
         require(size.isNotEmpty() && size.all { it in '0'..'9' })
         return size.toLong().also { require(it in 1..max) }
