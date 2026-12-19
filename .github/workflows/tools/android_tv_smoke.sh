@@ -753,12 +753,19 @@ run_tv() {
       if ! verify_owned_tv_emulator; then record_runtime_attestation_loss "$network_status"; fi
       return 1
     fi
+    phase_token=
+    phase_args=()
+    if [[ "$class_name" == tv.tingmu.shell.online.OnlineLauncherTest ]]; then
+      phase_token=$(python3 -c 'import secrets; print(secrets.token_hex(16))' 2>/dev/null) || phase_token=
+      if [[ "$phase_token" =~ ^[0-9a-f]{32}$ ]]; then phase_args=(-e tingmuPhaseToken "$phase_token"); fi
+    fi
+    if ! verify_owned_tv_emulator; then record_runtime_attestation_loss "$network_status"; return 1; fi
     record "INSTRUMENTATION_CLASS=START $class_name"
     # Raw runner stdout/stderr flows directly to a whitelist parser, never to disk
     # or GitHub logs. Only its sanitized summary and the two exit statuses survive.
     if timeout 120s "$adb_bin" -s "$serial" shell am instrument -w -r \
-      -e class "$class_name" "$test_package/$runner" 2>&1 |
-      python3 "$checker" suite-stdin "$class_name" > "$receipt_fragment" 2>/dev/null; then
+      -e class "$class_name" "${phase_args[@]}" "$test_package/$runner" 2>&1 |
+      TINGMU_TEST_PHASE_TOKEN="$phase_token" python3 "$checker" suite-stdin "$class_name" > "$receipt_fragment" 2>/dev/null; then
       while IFS= read -r line; do record "$line"; done < "$receipt_fragment"
     else
       attempt_rc=("${PIPESTATUS[@]}")

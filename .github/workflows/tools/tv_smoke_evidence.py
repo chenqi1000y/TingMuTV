@@ -1,6 +1,7 @@
 """Validate AndroidJUnitRunner receipts and allow only sanitized cold HOME evidence."""
 from collections import Counter
 from pathlib import Path
+import os
 import re
 import struct
 import sys
@@ -8,13 +9,24 @@ import zlib
 from xml.etree import ElementTree as ET
 
 PACKAGE = "tv.tingmu.app.debug"
+LAUNCHER = "tv.tingmu.shell.online.OnlineLauncherTest"
 STARTERS = {
-    "tv.tingmu.shell.online.OnlineLauncherTest": 2,
+    LAUNCHER: 2,
     "tv.tingmu.shell.online.ui.OnlineHomeDeviceTest": 1,
 }
 ISOLATION = "tv.tingmu.shell.online.viewer.SiteWebViewIsolationDeviceTest"
 ISOLATION_BIND = "installedProviderBindsBothProfilesWithoutLoadingSiteContent"
 ISOLATION_LOCK = "installedProviderFailsClosedWithoutMultiProfile"
+
+# This optional private packet is never a JUnit result or a license to publish arbitrary text.
+LAUNCHER_CASES = {
+    "firstRealDpadRightChoosesDouyinAndBackRestoresFocusWithoutGuestContent": "navigation",
+    "explicitDpadActionReportsDeviceCapabilityButDoesNotOpenLogin": "capability",
+}
+LAUNCHER_PHASES = (
+    "COLD_RULE_ENTERED", "SCENARIO_HANDOFF", "COMPOSE_TEST_BODY", "HOME_FOCUS_VERIFIED",
+    "FIRST_DPAD_DISPATCH", "FIRST_DPAD_IDLE_WAIT", "FIRST_DPAD_IDLE_COMPLETE",
+)
 
 
 def require(ok):
@@ -64,13 +76,17 @@ def write_public_png(path, target):
     raise ValueError()
 
 
-def parse_suite_lines(lines, expected_class):
+def parse_suite_lines(lines, expected_class, phase_token=""):
     """Consume raw runner protocol, retaining only expected test identities and counts."""
     expected = 2 if expected_class == ISOLATION else STARTERS[expected_class]
     counts = Counter()
     status = {}
     terminal = {}
     tests_started = set()
+    phase_enabled = expected_class == LAUNCHER and bool(re.fullmatch(r"[0-9a-f]{32}", phase_token))
+    phase_packet = {}
+    phase_case = None
+    phase_index = 0
     for line in lines:
         line = line.rstrip("\r\n")
         if line.startswith(("INSTRUMENTATION_FAILED", "INSTRUMENTATION_ABORTED",
@@ -96,14 +112,32 @@ def parse_suite_lines(lines, expected_class):
                 r"junit\.framework\.(?:AssertionFailedError|ComparisonFailure)|"
                 r"org\.junit\.ComparisonFailure)(?::|$)", line))
             continue
+        if phase_enabled:
+            phase_field = re.fullmatch(r"INSTRUMENTATION_STATUS: tingmu\.(phase|token)=(.{1,64})", line)
+            if phase_field:
+                key, value = phase_field.groups()
+                phase_packet[key] = None if key in phase_packet else value
+                continue
         if not line.startswith("INSTRUMENTATION_STATUS_CODE:"):
             continue
         match = re.fullmatch(r"INSTRUMENTATION_STATUS_CODE: (-?\d{1,3})", line)
         if not match:
             counts["protocol_errors"] += 1
             status.clear()
+            phase_packet.clear()
             continue
         code = int(match[1])
+        if code == 42 and phase_enabled:
+            active = tests_started - terminal.keys()
+            if (not status and len(active) == 1 and phase_case == LAUNCHER_CASES.get(next(iter(active)))
+                    and phase_case and phase_index < len(LAUNCHER_PHASES)
+                    and phase_packet == {"token": phase_token, "phase": LAUNCHER_PHASES[phase_index]}):
+                phase_index += 1
+            else:
+                counts["protocol_errors"] += 1
+            phase_packet.clear()
+            continue
+        phase_packet.clear()
         name = status.get("test") or ""
         if (status.get("class") != expected_class or status.get("numtests") != str(expected)
                 or re.fullmatch(r"[a-z][a-zA-Z0-9]*", name) is None):
@@ -113,6 +147,8 @@ def parse_suite_lines(lines, expected_class):
                 counts["protocol_errors"] += 1
             else:
                 tests_started.add(name)
+                phase_case = LAUNCHER_CASES.get(name)
+                phase_index = 0
         elif code in (0, -1, -2, -3, -4):
             if code == -2:
                 counts["assertions" if status.get("assertion") else "test_failures"] += 1
@@ -151,12 +187,14 @@ def parse_suite_lines(lines, expected_class):
     elif set(terminal.values()) != {0}:
         reason = "unexpected_non_pass_test_results"
 
+    evidence = (f" phase_case={phase_case} last_phase={LAUNCHER_PHASES[phase_index - 1]}"
+                if phase_enabled and phase_case and phase_index else "")
     print(f"INSTRUMENTATION_REPORT protocol={reason} expected={expected} "
           f"started={len(tests_started)} finished={len(terminal)} passed={sum(v == 0 for v in terminal.values())} "
           f"assertions={counts['assertions']} other_junit_failures={counts['test_failures']} "
           f"runner_errors={counts['runner_test_errors']} ignored={counts['ignored']} "
           f"assumptions={sum(v == -4 for v in terminal.values())} runner_final_markers={counts['final_markers']} "
-          f"protocol_errors={counts['protocol_errors']}")
+          f"protocol_errors={counts['protocol_errors']}{evidence}")
     if reason != "verified":
         return False
     for name, code in sorted(terminal.items()):
@@ -186,7 +224,7 @@ if __name__ == "__main__":
                 parse_suite(Path(source), expected_class)
             case "suite-stdin", [expected_class]:
                 sys.stdin.reconfigure(errors="replace")
-                require(parse_suite_lines(sys.stdin, expected_class))
+                require(parse_suite_lines(sys.stdin, expected_class, os.getenv("TINGMU_TEST_PHASE_TOKEN", "")))
             case _:
                 raise ValueError()
     except (ValueError, KeyError, OSError, ET.ParseError, struct.error):

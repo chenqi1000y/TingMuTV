@@ -1,5 +1,6 @@
 package tv.tingmu.shell.online
 
+import android.os.Bundle
 import android.view.KeyEvent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -9,21 +10,53 @@ import org.junit.Test
 import org.junit.rules.ExternalResource
 
 class OnlineLauncherTest {
+    private enum class Phase {
+        COLD_RULE_ENTERED,
+        SCENARIO_HANDOFF,
+        COMPOSE_TEST_BODY,
+        HOME_FOCUS_VERIFIED,
+        FIRST_DPAD_DISPATCH,
+        FIRST_DPAD_IDLE_WAIT,
+        FIRST_DPAD_IDLE_COMPLETE,
+    }
+
+    private fun phase(reached: Phase) {
+        // Optional telemetry only; it must not change the result, inputs or timeouts of a test.
+        val token = InstrumentationRegistry.getArguments().getString("tingmuPhaseToken") ?: return
+        if (!Regex("[0-9a-f]{32}").matches(token)) return
+        try {
+            instrumentation.sendStatus(42, Bundle().apply {
+                putString("tingmu.phase", reached.name)
+                putString("tingmu.token", token)
+            })
+        } catch (_: RuntimeException) {
+            // A missing diagnostic must not turn into (or hide) a test result.
+        }
+    }
+
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     @get:Rule(order = 0) val coldStart = object : ExternalResource() {
         private var old: String? = null
         private val prefs get() = instrumentation.targetContext.getSharedPreferences("online-home", 0)
         override fun before() {
+            phase(Phase.COLD_RULE_ENTERED)
             old = prefs.getString("last_card", null)
             check(prefs.edit().remove("last_card").commit())
             instrumentation.setInTouchMode(true)
+            phase(Phase.SCENARIO_HANDOFF)
         }
         override fun after() {
             check(prefs.edit().putString("last_card", old).commit())
         }
     }
     @get:Rule(order = 1) val screen = createAndroidComposeRule<OnlineActivity>()
-    private fun key(key: Int) { instrumentation.sendKeyDownUpSync(key); screen.waitForIdle() }
+    private fun key(key: Int, first: Boolean = false) {
+        if (first) phase(Phase.FIRST_DPAD_DISPATCH)
+        instrumentation.sendKeyDownUpSync(key)
+        if (first) phase(Phase.FIRST_DPAD_IDLE_WAIT)
+        screen.waitForIdle()
+        if (first) phase(Phase.FIRST_DPAD_IDLE_COMPLETE)
+    }
 
     private fun verifyHomeFocus(platform: String) {
         // Observe Compose's actual focus after the window/layout settles, without a priming key.
@@ -34,9 +67,11 @@ class OnlineLauncherTest {
     }
 
     @Test fun firstRealDpadRightChoosesDouyinAndBackRestoresFocusWithoutGuestContent() {
+        phase(Phase.COMPOSE_TEST_BODY)
         screen.onNodeWithText("选择短剧平台").assertIsDisplayed()
         verifyHomeFocus("hongguo")
-        key(KeyEvent.KEYCODE_DPAD_RIGHT)
+        phase(Phase.HOME_FOCUS_VERIFIED)
+        key(KeyEvent.KEYCODE_DPAD_RIGHT, first = true)
         verifyHomeFocus("douyin")
         key(KeyEvent.KEYCODE_DPAD_CENTER)
         screen.onNodeWithText("扫码登录抖音短剧").assertIsDisplayed()
@@ -52,8 +87,10 @@ class OnlineLauncherTest {
     }
 
     @Test fun explicitDpadActionReportsDeviceCapabilityButDoesNotOpenLogin() {
+        phase(Phase.COMPOSE_TEST_BODY)
         verifyHomeFocus("hongguo")
-        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        phase(Phase.HOME_FOCUS_VERIFIED)
+        key(KeyEvent.KEYCODE_DPAD_CENTER, first = true)
         screen.onNodeWithText("扫码登录红果短剧").assertIsDisplayed()
         screen.onNodeWithText("尚未检查本机站点隔离。").assertIsDisplayed()
         screen.onNodeWithText("返回").assertIsFocused()
