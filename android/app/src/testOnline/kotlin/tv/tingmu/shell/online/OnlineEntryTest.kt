@@ -11,7 +11,23 @@ import tv.tingmu.shell.viewer.GuardedViewer
 class OnlineEntryTest {
     private val hg = PlatformId.HONGGUO
     private val dy = PlatformId.DOUYIN
-    private fun active() = OnlineEntry(hg).apply { foreground(true); network(true) }
+    private fun active() = OnlineEntry(hg, phase = OnlinePhase.BOTH).apply { foreground(true); network(true) }
+    @Test fun redPhaseRejectsParkedPreferencesFocusAndOfficialRoutes() {
+        assertEquals(listOf(hg), OnlinePhase.current.cards)
+        for (stale in listOf(dy.id, "bad", null)) assertEquals(hg, OnlinePhase.current.restored(stale))
+        val shell = OnlineEntry(dy)
+        shell.foreground(true); shell.network(true)
+        assertEquals(hg, shell.platform)
+        shell.select(dy); shell.enter(dy)
+        assertFalse(shell.enterOfficialLogin(dy))
+        assertNull(shell.pending)
+        assertEquals(OnlineScreen.HOME, shell.screen)
+        assertEquals(hg, shell.platform)
+        assertTrue(shell.enterOfficialLogin(hg))
+        shell.back()
+        assertEquals(OnlineScreen.HOME, shell.screen)
+        assertEquals(hg, shell.platform)
+    }
     @Test fun fixedOfficialEntriesDoNotAcceptAnExternalOrGenericDouyinUrl() {
         assertEquals("https://hongguoduanju.com/", officialEntry(hg).toString())
         assertEquals("https://www.douyin.com/series", officialEntry(dy).toString())
@@ -77,7 +93,7 @@ class OnlineEntryTest {
     }
 
     @Test fun isolationIsAnExplicitSiteLocalDiagnosticEvenWhenOffline() {
-        val shell = OnlineEntry(hg)
+        val shell = OnlineEntry(hg, phase = OnlinePhase.BOTH)
         shell.foreground(true)
         shell.requestIsolationCheck()
         assertNull(shell.isolationPending)
@@ -156,6 +172,22 @@ class OnlineEntryTest {
         assertNull(shell.hongguoClearApproval)
         shell.confirmHongguoLocalClear(second, { _, _ -> eraseCannotStart() }, {})
         assertFalse(shell.hongguoClearBusy)
+    }
+
+    @Test fun busyOfficialLoginShowsReadOnlyNoticeAndCanRetryAfterClear() {
+        val shell = active()
+        shell.settings()
+        shell.askHongguoLocalClear()
+        lateinit var finish: (SiteDataResult) -> Unit
+        shell.confirmHongguoLocalClear(requireNotNull(shell.hongguoClearApproval), { _, done -> finish = done }, {})
+        shell.back()
+        assertFalse(shell.enterOfficialLogin(hg))
+        assertEquals(OnlineScreen.ACCESS, shell.screen)
+        assertNull(shell.login)
+        assertNull(shell.pending)
+        finish(SiteDataResult.CLEARED)
+        assertTrue(shell.enterOfficialLogin(hg))
+        assertNull(shell.login)
     }
 
     @Test fun redLocalCleanupOnlyUsesOwnSlotAndWaitsForSdkOutcome() {

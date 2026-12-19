@@ -10,6 +10,7 @@ import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import tv.tingmu.shell.PlatformId
+import tv.tingmu.shell.online.OnlinePhase
 import tv.tingmu.shell.online.OnlineEntry
 import tv.tingmu.shell.online.officialEntry
 import tv.tingmu.shell.watch.WatchEntry
@@ -39,7 +40,7 @@ class SiteWebViewIsolationDeviceTest {
 
         onMain {
             val profiles = PlatformId.values().map { site ->
-                val entry = OnlineEntry(site)
+                val entry = OnlineEntry(site, phase = OnlinePhase.BOTH)
                 try {
                     entry.foreground(true)
                     entry.enter(site)
