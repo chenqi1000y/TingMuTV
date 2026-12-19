@@ -145,6 +145,8 @@ run_in_loopback_namespace() {
   # Only setup/removal of this single fresh namespace needs temporary host privilege.
   # The engine, adb server and whole smoke then run as the original non-root GitHub user,
   # without capabilities or inherited proxy, credential, or adb configuration variables.
+  # Leave the ADB socket at its local default; AOSP treats a numeric hostname as remote
+  # for daemon startup, even when that hostname is a loopback IP address.
   local expected original run_home inner_rc
   test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
   if [[ "$EUID" == 0 || ! "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ||
@@ -179,7 +181,7 @@ run_in_loopback_namespace() {
     /usr/bin/setpriv --reuid "$EUID" --regid "$(id -g)" --init-groups \
       --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
     /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 HOME="$run_home" \
-      TMPDIR="$run_home" ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 \
+      TMPDIR="$run_home" \
       GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUNNER_OS=Linux RUNNER_ARCH=X64 \
       RUNNER_TEMP="$RUNNER_TEMP" JAVA_HOME_17_X64="$JAVA_HOME_17_X64" ANDROID_HOME="$ANDROID_HOME" \
       GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
@@ -388,14 +390,33 @@ classify_emulator_log() {
   fi
 }
 
+start_local_adb() {
+  local adb_log="$tv_dir/adb-start.log" status=0 reason
+  timeout 15s "$adb_bin" start-server > "$adb_log" 2>&1 || status=$?
+  if (( status == 0 )); then
+    record 'EMULATOR_ADB_SERVER=STARTED local_socket_in_attested_namespace'
+    return 0
+  fi
+  # Fixed diagnostics only; never echo private process logs or socket addresses.
+  reason=adb_server_unavailable
+  if (( status == 124 )); then
+    reason=adb_server_start_timeout
+  elif grep -Fqi 'cannot start server on remote host' "$adb_log"; then
+    reason=adb_remote_socket_refused
+  elif grep -Fqi 'address already in use' "$adb_log"; then
+    reason=adb_socket_in_use
+  elif grep -Eiq 'permission denied|operation not permitted' "$adb_log"; then
+    reason=adb_permission_refused
+  fi
+  record "EMULATOR_STARTUP=FAILED reason=$reason no_apk_installed"
+  return 1
+}
+
 start_tv_emulator() {
   local attempt start limit budget stop_deadline child transport reported log rc hint
   local deadline=$((SECONDS + 300))
   # Bring up adb before the emulator so discovery cannot race server startup.
-  if ! timeout 15s "$adb_bin" start-server > "$tv_dir/adb-start.log" 2>&1; then
-    record 'EMULATOR_STARTUP=FAILED reason=adb_server_unavailable no_apk_installed'
-    return 1
-  fi
+  start_local_adb || return 1
   for attempt in 1 2; do
     if ! serial_free; then
       record 'EMULATOR_STARTUP=FAILED reason=serial_not_free no_apk_installed'
