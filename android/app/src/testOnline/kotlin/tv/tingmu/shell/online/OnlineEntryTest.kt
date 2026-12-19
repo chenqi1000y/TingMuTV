@@ -137,7 +137,7 @@ class OnlineEntryTest {
 
     @Test fun redLocalCleanupRequiresCurrentSettingsAndOneConfirmation() {
         val shell = active()
-        fun eraseCannotStart() = error("cleanup without current confirmation")
+        fun eraseCannotStart(): Nothing = error("cleanup without current confirmation")
         shell.askHongguoLocalClear()
         assertNull(shell.hongguoClearApproval)
         shell.settings()
