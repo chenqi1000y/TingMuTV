@@ -7,13 +7,16 @@ import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
+import android.view.WindowManager
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.viewinterop.AndroidView
+import tv.tingmu.shell.online.viewer.OfficialLoginSession
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +49,8 @@ private val probeSlots = Semaphore(2)
  * a platform URL or skip the login boundary. Only the previously focused card is persisted. */
 class OnlineActivity : ComponentActivity() {
     private lateinit var entry: OnlineEntry
+    private var official by mutableStateOf<OfficialLoginSession?>(null)
+    private var officialError by mutableStateOf<String?>(null)
     private var frame by mutableStateOf<Frame?>(null)
     private val connectivity by lazy { getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager }
     private val monitor = object : BroadcastReceiver() {
@@ -61,7 +66,7 @@ class OnlineActivity : ComponentActivity() {
         publish()
         setContent {
             val f = frame ?: return@setContent
-            val back = { entry.back(); publish() }
+            val back = { closeOfficial(); entry.back(); publish() }
             BackHandler(onBack = back)
             LaunchedEffect(f.pending) {
                 val ticket = f.pending ?: return@LaunchedEffect
@@ -99,41 +104,24 @@ class OnlineActivity : ComponentActivity() {
                                     publish()
                                 }
                             },
-                            onPlatform = { entry.enter(it); publish() },
+                            onPlatform = {
+                                if (entry.active && entry.connected) openOfficial(it) else entry.enter(it)
+                                publish()
+                            },
                             onSettings = { entry.settings(); publish() }
                         )
                     }
                     OnlineScreen.ACCESS -> {
-                        val isHongguo = f.platform == PlatformId.HONGGUO
-                        val info = when {
-                            !f.active -> "回到前台后可重新检查。"
-                            !f.connected -> "当前没有可用网络。连接网络后重新检查。"
-                            f.pending != null -> "正在检查官方入口的 HTTPS 响应。"
-                            f.result != null -> f.result.label
-                            else -> "可重新检查官网连接。恢复网络不会自动登录。"
-                        }
-                        val notice = when {
-                            !f.connected -> LoginNotice.Offline
-                            isHongguo -> LoginNotice.ProviderNotConnected
-                            else -> LoginNotice.Unsupported
-                        }
-                        TvLoginFrame(f.platform, info, notice, { entry.retry(); publish() }, back,
-                            secondaryAction = TvPanelAction(if (isHongguo) "检查本机支持" else "检查站点隔离") {
-                                entry.requestIsolationCheck(); publish()
-                            },
-                            title = if (isHongguo) "红果短剧登录检查" else "扫码登录${f.platform.label}",
-                            retryLabel = if (isHongguo) "重查官网连接" else "刷新",
-                            focusSecondaryInitially = isHongguo) {
-                            // Text only: the blank diagnostic WebView is never attached to this region.
-                            val status = when (f.isolationResult) {
-                                ProfileProbe.ISOLATED -> "已验证独立 WebView 配置；这不是扫码授权。"
-                                ProfileProbe.UNSUPPORTED -> "此设备不支持独立 WebView 配置，观看仍锁定。"
-                                ProfileProbe.BUSY -> "此站点配置正忙，请稍后重试。"
-                                ProfileProbe.FAILED -> "未能验证独立 WebView 配置，观看仍锁定。"
-                                null -> if (f.isolationPending != null) "正在检查本机配置…"
-                                    else "尚未检查本机站点隔离。"
+                        val site = official
+                        if (site != null && f.active && f.connected) {
+                            key(site) {
+                                OfficialDocumentPanel(site, { openOfficial(f.platform) }, back)
                             }
-                            AccessStatus(status, isHongguo)
+                        } else {
+                            TvNoticePanel("${f.platform.label}官方网页登录",
+                                officialError ?: if (f.connected) "仅打开官网中带登录按钮的固定页面。未确认扫码前，观看保持锁定。"
+                                else "当前未联网，请连接电视网络后重新打开。",
+                                "打开官方网页", { openOfficial(f.platform); publish() }, back)
                         }
                     }
                     OnlineScreen.SETTINGS -> {
@@ -172,6 +160,37 @@ class OnlineActivity : ComponentActivity() {
             }
         }
     }
+    private fun openOfficial(platform: PlatformId) {
+        if (!entry.enterOfficialLogin(platform)) return
+        closeOfficial()
+        // Do not include a live vendor code in Android screenshots or task switcher previews.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        try {
+            official = OfficialLoginSession.open(this, platform) { failed, why ->
+                if (official === failed) {
+                    closeOfficial()
+                    officialError = why
+                }
+            }
+            // Set ownership first: even a synchronous provider callback may revoke this host.
+            official?.start()
+        } catch (_: RuntimeException) {
+            closeOfficial()
+            officialError = "无法安全打开官网。电视须支持独立 WebView 配置和网页静音；若正在清理站点，请稍后重试。"
+        } catch (_: LinkageError) {
+            closeOfficial()
+            officialError = "当前系统 WebView 不兼容，未打开官网。"
+        }
+    }
+
+    private fun closeOfficial() {
+        val closing = official
+        official = null
+        closing?.dispose()
+        officialError = null
+        // Keep FLAG_SECURE through teardown/next activity; don't race the last frame.
+    }
+
     private fun confirmHongguoLocalClear(approval: HongguoClearApproval) {
         val owner = WeakReference(this)
         entry.confirmHongguoLocalClear(approval, SiteWebViewIsolation::clearLocalData) {
@@ -187,8 +206,10 @@ class OnlineActivity : ComponentActivity() {
     }
     private fun syncNetwork() {
         val network = connectivity.activeNetwork
-        entry.network(network != null && connectivity.getNetworkCapabilities(network)
-            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true)
+        val online = network != null && connectivity.getNetworkCapabilities(network)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        if (!online) closeOfficial()
+        entry.network(online)
         publish()
     }
     @Suppress("DEPRECATION") // Foreground-only system broadcast also works on API 23.
@@ -199,26 +220,39 @@ class OnlineActivity : ComponentActivity() {
         syncNetwork()
     }
     override fun onPause() {
+        closeOfficial()
         entry.foreground(false)
         unregisterReceiver(monitor)
         publish()
         super.onPause()
     }
     override fun onDestroy() {
+        closeOfficial()
         entry.viewer.dispose()
         super.onDestroy()
     }
 }
 
 @Composable
-private fun AccessStatus(isolation: String, isHongguo: Boolean) {
-    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        // The region of TvLoginFrame has LOGIN_REGION reference units of width.
-        val u = Units(maxWidth / TvGuide.LOGIN_REGION)
-        Column(horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(u.d(24))) {
-            Label(if (isHongguo) "暂时无需用手机扫码" else "尚无经过验证的官方扫码入口", u.d(34), Muted)
-            Label(isolation, u.d(31), Muted, lines = 3)
+private fun OfficialDocumentPanel(site: OfficialLoginSession, reload: () -> Unit, back: () -> Unit) {
+    val first = remember { FocusRequester() }
+    Stage { u ->
+        Column(Modifier.fillMaxSize().padding(horizontal = u.d(48), vertical = u.d(26)),
+            verticalArrangement = Arrangement.spacedBy(u.d(10))) {
+            Row(horizontalArrangement = Arrangement.spacedBy(u.d(20)),
+                verticalAlignment = Alignment.CenterVertically) {
+                Choice(if (site.ready) "显示官网扫码面板" else "官网加载中…", u, Modifier.focusRequester(first)) { site.showVendorPanel() }
+                Choice("重新加载", u, onClick = reload)
+                Choice("返回", u, onClick = back)
+                Label("${site.platform.label} · 官网网页", u.d(30), Muted)
+            }
+            Label(site.message, u.d(28), Muted, lines = 2)
+            Label(if (site.platform == PlatformId.HONGGUO)
+                "不要扫下载页上的下载码。等官方「扫码登录」面板出现，再用红果短剧 App 扫码。"
+                else "不要扫帮助文章插图。只用抖音 App 扫官网「扫码登录」面板；不要输入密码或验证码。",
+                u.d(26), Muted, lines = 2)
+            AndroidView(factory = { site.view }, modifier = Modifier.fillMaxWidth().weight(1f))
         }
+        LaunchedEffect(site) { first.requestFocus() }
     }
 }

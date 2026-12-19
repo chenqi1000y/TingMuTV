@@ -34,9 +34,21 @@ internal object SiteWebViewIsolation {
         "WebView profile operations require the Android main thread"
     }
 
+    // Main-thread process-wide lease: rotation/new activities cannot race an asynchronous clear.
+    private val writers = mutableMapOf<PlatformId, Any>()
+    fun reserveWriter(platform: PlatformId): Any? {
+        mainThread()
+        if (eraser.busy(platform) || platform in writers) return null
+        return Any().also { writers[platform] = it }
+    }
+    fun releaseWriter(platform: PlatformId, lease: Any) {
+        mainThread()
+        if (writers[platform] === lease) writers.remove(platform)
+    }
+
     fun probe(context: Context, platform: PlatformId): ProfileProbe {
         mainThread()
-        if (eraser.busy(platform)) return ProfileProbe.BUSY
+        if (eraser.busy(platform) || platform in writers) return ProfileProbe.BUSY
         return inspectBlank(platform,
             supported = { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) },
             createBlank = { WebView(context) },
@@ -74,6 +86,6 @@ internal object SiteWebViewIsolation {
      * only: neither server logout nor a login signal. No reads/exports of account or cookie data. */
     fun clearLocalData(platform: PlatformId, done: (SiteDataResult) -> Unit) {
         mainThread()
-        eraser.clear(platform, done)
+        if (platform in writers) done(SiteDataResult.BUSY) else eraser.clear(platform, done)
     }
 }

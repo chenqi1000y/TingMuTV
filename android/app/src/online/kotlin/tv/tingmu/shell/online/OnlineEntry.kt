@@ -66,6 +66,17 @@ internal class OnlineEntry(
         clearAttempt()
         resetLocalClearView()
     }
+    /** Opens only the informational document in a separate pre-auth display. Never creates a
+     * WatchGate permit or pretends the document is the adapter's verified LOGIN_ONLY page. */
+    fun enterOfficialLogin(next: PlatformId): Boolean {
+        if (!active || !connected || (screen != OnlineScreen.HOME && screen != OnlineScreen.ACCESS) ||
+            (next == PlatformId.HONGGUO && hongguoClearBusy)) return false
+        select(next)
+        clearAttempt()
+        screen = OnlineScreen.ACCESS
+        return true
+    }
+
     fun enter(next: PlatformId) {
         if (screen != OnlineScreen.HOME || !active || (next == PlatformId.HONGGUO && hongguoClearBusy)) return
         select(next)
