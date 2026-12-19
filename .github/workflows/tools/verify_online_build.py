@@ -23,6 +23,8 @@ def checked_manifest(path, online):
                    if node.tag.startswith("uses-permission")}
     require((INTERNET in permissions) == online, f"{package}: internet permission")
     if online:
+        require("android.permission.ACCESS_NETWORK_STATE" in permissions,
+                "online APK lacks ACCESS_NETWORK_STATE for reachability UI")
         app = manifest.find("application")
         require(app is not None, "missing online application")
         for key, value in (("debuggable", "true"), ("allowBackup", "false"),

@@ -10,3 +10,11 @@
 ## 可复核来源
 
 Gradle 8.9 binary ZIP 和 Wrapper JAR 的 SHA-256 来自 [Gradle 官方版本校验表](https://gradle.org/release-checksums/#gradle-8-9)。Wrapper 由校验通过的官方 Gradle 8.9 在独立空工程生成。Action 固定至 [actions/checkout 版本](https://github.com/actions/checkout/releases/tag/v7.0.1) 与 [actions/upload-artifact 版本](https://github.com/actions/upload-artifact/releases/tag/v7.0.2) 对应的完整提交。若 [runner 的预装软件](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md) 不再包含所需 SDK，此流程会报错，不自动安装。
+
+## 单独的 Android TV 模拟器验收
+
+应用 APK 及其原验签证据先上传。随后同一个临时 runner 用同一 Debug 签名组装 instrumentation 测试 APK，核对其证书及目标 APK 未变。独立 TV job 从**同一次运行**按产物 ID 取回两份 APK，核对 SHA-256，再执行安装、冷启动和遥控器方向键测试；不会传递 keystore，也不假设不同 CI 运行的证书相同。
+
+官方 [Android TV SDK 系统镜像目录](https://dl.google.com/android/repository/sys-img/android-tv/sys-img2-3.xml) 当前提供 Android TV API 36 x86_64。本项目 APK 支持该版本，不使用手机镜像替代。TV job 只在公共标准 Ubuntu x64 runner 上运行，依赖 KVM。如需获取官方 Emulator/TV 镜像，只允许 Android SDK Manager 使用 runner 已有许可；不调用许可接受命令，遇到新条款即跳过。没有 KVM、无法使用官方 TV 工具/镜像时，`TingMuTV-tv-smoke-…` 回执写明跳过原因；本地或 CI 组装测试 APK 不能代替执行证据。
+
+回执只记录提交、APK 摘要、模拟器镜像/版本和安装、启动、选控测试的结果；不保存屏幕截图、设备账号、网页日志或凭据。此验收不代表真实电视/盒子上的联网、扫码、视频播放或连续选集通过。
