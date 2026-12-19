@@ -34,15 +34,49 @@ def require(ok):
         raise ValueError()
 
 
-def validate_home(path):
+def home_nodes(tree):
     """Accept a known static first-run app-owned HOME accessibility tree only."""
-    nodes = list(ET.parse(path).iter("node"))
+    nodes = list(tree.iter("node"))
     require(nodes and all(node.get("package") == PACKAGE for node in nodes))
     require(not any((node.get("class") or "").endswith("WebView") for node in nodes))
     visible = " ".join((node.get("text") or "") + " " + (node.get("content-desc") or "")
                        for node in nodes)
     require(all(anchor in visible for anchor in ("厅幕 TV", "选择短剧平台", "红果短剧", "抖音短剧", "设置")))
     require(not any(unsafe in visible for unsafe in ("扫码", "二维码", "http://", "https://")))
+    return nodes
+
+
+def validate_home(path):
+    home_nodes(ET.parse(path))
+
+
+def home_focus(stream):
+    """Reduce one fresh, private platform UI dump to an exact allowlisted focus state."""
+    limit = 192 * 1024
+    raw = stream.read(limit + 1)
+    require(0 < len(raw) <= limit and b"<!" not in raw)
+    root = ET.fromstring(raw)
+    require(root.tag == "hierarchy" and len(root) == 1 and root[0].tag == "node")
+    nodes = home_nodes(root)
+    cards = {}
+    actionable_focused = 0
+    labels = (("HONGGUO", "红果短剧"), ("DOUYIN", "抖音短剧"))
+    for node in nodes:
+        if (node.get("class") not in ("android.widget.Button", "android.view.View") or node.get("focusable") != "true"
+                or node.get("clickable") != "true" or node.get("enabled") != "true"):
+            continue
+        if node.get("focused") == "true":
+            actionable_focused += 1
+        caption = " ".join((item.get("text") or "") + " " + (item.get("content-desc") or "")
+                           for item in node.iter("node"))
+        matching = [name for name, text in labels if text in caption]
+        require(len(matching) <= 1)
+        if matching:
+            name = matching[0]
+            require(name not in cards and node.get("focused") in ("true", "false"))
+            cards[name] = node.get("focused") == "true"
+    require(cards.keys() == {"HONGGUO", "DOUYIN"} and sum(cards.values()) == actionable_focused == 1)
+    return next(name for name, focused in cards.items() if focused)
 
 
 def write_public_png(path, target):
@@ -218,6 +252,8 @@ if __name__ == "__main__":
         match command, args:
             case "home", [source]:
                 validate_home(Path(source))
+            case "home-focus-stdin", []:
+                print(home_focus(sys.stdin.buffer))
             case "png", [source, target]:
                 write_public_png(Path(source), Path(target))
             case "suite", [source, expected_class]:

@@ -668,6 +668,7 @@ launch_leanback_cold() {
       reason=resumed_app_process_missing_or_invalid
       if live_pid=$(a shell pidof "$package" 2>/dev/null | tr -d '\r') &&
          [[ "$live_pid" =~ ^[1-9][0-9]*$ ]]; then
+        cold_launcher_pid="$live_pid"
         record 'LEANBACK_COLD_LAUNCH=VERIFIED status_ok cold_launch expected_top_activity app_process_running'
         return 0
       fi
@@ -676,6 +677,93 @@ launch_leanback_cold() {
   done
   launch_failure "$reason"
 }
+
+blackbox_home_dpad() (
+  # Independent of the APK's AndroidJUnitRunner. Existing cold screenshot runs first.
+  # Only bounded read-only accessibility observations and two non-activating keys.
+  local finish_by=$((SECONDS + 48))
+  local expected='tv.tingmu.app.debug/tv.tingmu.shell.online.OnlineActivity'
+  local focus blackbox_reason
+  a() {
+    local budget=$((finish_by - SECONDS))
+    (( budget > 0 )) || return 124
+    if (( budget > 13 )); then budget=13; fi
+    timeout --kill-after=1s "${budget}s" "$adb_bin" -s "$serial" "$@"
+  }
+  owned_offline_home_process() {
+    local current_pid
+    blackbox_reason=containment_unverified
+    verify_owned_tv_emulator && offline || return 1
+    blackbox_reason=expected_foreground_activity_unverified
+    top_activity_matches "$expected" || return 1
+    # Android 16 DisplayContent.dump owns the live input-window focus marker.
+    a shell dumpsys -t 6 window displays 2>/dev/null | awk -v component="$expected" '
+      $1 ~ /^mCurrentFocus=/ {
+        seen++
+        sub(/\r$/, "")
+        if (NF == 3 && $1 ~ /^mCurrentFocus=Window\{[0-9a-f]+$/ &&
+            $2 ~ /^u[0-9]+$/ && $3 == component "}") matching++
+      }
+      END { exit !(seen == 1 && matching == 1) }
+    ' || return 1
+    blackbox_reason=cold_app_process_unverified
+    current_pid=$(a shell pidof "$package" 2>/dev/null | tr -d '\r') || return 1
+    [[ "$current_pid" == "$cold_launcher_pid" ]]
+  }
+  read_owned_home_focus() {
+    owned_offline_home_process || return 1
+    blackbox_reason=app_owned_home_focus_unverified
+    # A fresh shell-only file inside the disposable TV, deleted by that same shell.
+    # The stream is parsed immediately: no host file/tree/screenshot is retained.
+    local observed
+    observed=$(
+      a exec-out 'umask 077; f=$(mktemp /data/local/tmp/tingmu-home-check.XXXXXX) || exit 1; trap "rm -f -- \"$f\"" EXIT; uiautomator dump --compressed "$f" >/dev/null 2>&1 && test -s "$f" && cat "$f"' 2>/dev/null |
+        python3 "$checker" home-focus-stdin 2>/dev/null
+    ) || return 1
+    owned_offline_home_process || return 1
+    blackbox_reason=app_owned_home_focus_unverified
+    case "$observed" in HONGGUO|DOUYIN) focus="$observed" ;; *) return 1;; esac
+  }
+  send_guarded_direction() {
+    local key="$1"
+    case "$key" in KEYCODE_DPAD_RIGHT|KEYCODE_DPAD_LEFT) ;; *) return 1 ;; esac
+    owned_offline_home_process || return 1
+    blackbox_reason=direction_dispatch_unverified
+    a shell input dpad keyevent "$key" >/dev/null 2>&1 || return 1
+    owned_offline_home_process
+  }
+  if [[ "$package/$launcher" != "$expected" || ! "${cold_launcher_pid:-}" =~ ^[1-9][0-9]*$ ]]; then
+    record 'BLACKBOX_HOME_DPAD=NOT_VERIFIED stage=preflight reason=exact_cold_launcher_unverified'
+    return 0
+  fi
+  if ! read_owned_home_focus; then
+    record "BLACKBOX_HOME_DPAD=NOT_VERIFIED stage=initial_home reason=$blackbox_reason"
+    return 0
+  fi
+  if [[ "$focus" != HONGGUO ]]; then
+    record 'BLACKBOX_HOME_DPAD=NOT_VERIFIED stage=initial_home reason=expected_initial_hongguo_focus_missing'
+    return 0
+  fi
+  record 'BLACKBOX_HOME_DPAD_INITIAL=HONGGUO'
+  if ! send_guarded_direction KEYCODE_DPAD_RIGHT || ! read_owned_home_focus; then
+    record "BLACKBOX_HOME_DPAD=NOT_VERIFIED stage=after_right reason=$blackbox_reason"
+    return 0
+  fi
+  if [[ "$focus" != DOUYIN ]]; then
+    record 'BLACKBOX_HOME_DPAD=NOT_VERIFIED stage=after_right reason=expected_douyin_focus_missing'
+    return 0
+  fi
+  record 'BLACKBOX_HOME_DPAD_RIGHT=DOUYIN'
+  if ! send_guarded_direction KEYCODE_DPAD_LEFT || ! read_owned_home_focus; then
+    record "BLACKBOX_HOME_DPAD=NOT_VERIFIED stage=after_left reason=$blackbox_reason"
+    return 0
+  fi
+  if [[ "$focus" != HONGGUO ]]; then
+    record 'BLACKBOX_HOME_DPAD=NOT_VERIFIED stage=after_left reason=initial_focus_not_restored'
+    return 0
+  fi
+  record 'BLACKBOX_HOME_DPAD=VERIFIED subset_native_home_only right_douyin left_hongguo'
+)
 
 run_tv() {
   local app=artifacts/runtime/apk/TingMuTV-online-debug.apk
@@ -731,6 +819,9 @@ run_tv() {
 
   stage=home_screenshot
   cold_home_screenshot
+
+  stage=blackbox_home_dpad
+  blackbox_home_dpad || true  # Optional evidence; the original instrumented suites still run.
 
   local suites=(
     tv.tingmu.shell.online.OnlineLauncherTest

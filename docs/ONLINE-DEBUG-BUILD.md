@@ -5,7 +5,9 @@
 1. 向 `feat/tingmu-network-integration` 推送源码后，在 **Actions → Build and verify Android TV online Debug APK** 找到相同提交。新 workflow 首次出现在任务分支即可由 push 触发；GitHub 的手动入口要求默认分支也有该 workflow。工作流可由仓库其他工作流直接调用。
 2. 下载同一提交、同一次尝试的 **TingMuTV-online-debug-…** 和 **TingMuTV-build-evidence-…** 两份产物，保留 3 天，不创建 Release。解压，把 APK 和 `SHA256SUMS` 放在同一目录，在 Linux 用 `sha256sum -c SHA256SUMS` 核对实际字节；Windows PowerShell 可用 `(Get-FileHash .\TingMuTV-online-debug.apk -Algorithm SHA256).Hash` 比对。
 3. `source.txt` 记录提交及运行链接；`signature.txt` 是 apksigner 对该 APK 的验签和证书指纹；`online-AndroidManifest.xml` 是从 APK 重新解码的清单。`build-checks.json` 来自合并的离线清单、解码的联网清单和实际 Gradle 单测报告，而非预设用例数。`source-tests.xml` 是隔离 Python 环境中 pytest 的实际回执。测试包 `tv.tingmu.app.debug` 和旧离线包 `tv.tingmu.offlinedemo` 可共存。CI 使用临时 Debug 调试证书；不同运行的指纹通常不同，不能当作正式签名或推断可覆盖升级。
-4. 已有授权测试设备可使用 `adb install TingMuTV-online-debug.apk`，再用电视桌面打开厅幕，或运行 `adb shell am start -n tv.tingmu.app.debug/tv.tingmu.shell.online.OnlineActivity`。若已安装的同名调试包签名不同，不会覆盖；不要为此在未备份或未经允许时卸载。真实设备的登录、连续选集、播放、遥控焦点和画面证据须另测，此构建不代表它们通过。
+4. **安装前先判断是否已有同包名版本。** 在未装过 `tv.tingmu.app.debug` 的授权测试电视或全新模拟器上，可运行 `adb install TingMuTV-online-debug.apk`，再从电视桌面打开厅幕。已有同包名时，先核对旧包和本次 APK 的 `apksigner verify --print-certs` 证书 SHA-256 指纹及版本；不能只比较 APK 文件摘要或版本名。证书不同或无法确认旧证书时，**保留原包和数据，不尝试覆盖，不为测试卸载**，改用干净的测试设备或模拟器。应用清单禁用备份，不应假定卸载后可恢复。真实设备的登录、连续选集、播放、遥控焦点和画面证据须另测。
+
+   例如，[运行 50462805527](https://github.com/chenqi1000y/TingMuTV/actions/runs/50462805527) 和 [运行 50469484625](https://github.com/chenqi1000y/TingMuTV/actions/runs/50469484625) 的测试包都是 `tv.tingmu.app.debug`、`versionCode=1`，但证书不同，不能原位覆盖。Debug 包也不是正式 `tv.tingmu.app` 的升级包；正式升级须另用匹配的发布签名及更高的 `versionCode` 验证。
 
 ## 可复核来源
 
