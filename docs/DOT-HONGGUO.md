@@ -2,22 +2,32 @@
 
 **复制给 DOT**
 
-> 继续 [PR #29](https://github.com/chenqi1000y/TingMuTV/pull/29) 的最新联网源码，核对 [T10](https://github.com/chenqi1000y/TingMuTV/issues/10)。本轮同时开发官方扫码授权、真实短剧播放和自动连播，在同一版 APK 中交付。保持厅幕设计，暂不开发抖音。先读本文件及[总计划](HONGGUO-FIRST.md)，直接开发和构建。登录需要人工确认时继续播放器和连播开发，待用户本人扫码后做最终回归。不要将诊断、测试替身、手动切集或单元测试当成真实观看。每次交付给出 APK、提交、SHA-256、设备报告与缺口。
+> 继续 [PR #29](https://github.com/chenqi1000y/TingMuTV/pull/29) 的最新联网源码，核对 [T10](https://github.com/chenqi1000y/TingMuTV/issues/10)。先按下方参考源码逐项复现红果电视端操作，打通手机确认 → 真实剧库 → 正片有声播放 → 同剧自然切集，在同一个 APK 中交付。不要继续做整页官网浏览器或单独的出码包。保持厅幕设计，暂不开发抖音。先读本文件及[总计划](HONGGUO-FIRST.md)，直接开发和构建。登录需要人工确认时继续播放器和连播开发，待用户本人扫码后做最终回归。不要将诊断、测试替身、手动切集或单元测试当成真实观看。每次交付给出 APK、提交、SHA-256、设备报告与缺口。
 
 ## 分支及输入
 
-- 源码使用 feat/hongguo-first-tv 最新 head 或已接替它的分支。当前审查基线 8bdf8df，工程在 android/。codex/hongguo-first 仅保存计划，不从它构建。保留未提交工作，不重置开发分支。
+- 源码使用 feat/hongguo-first-tv 最新 head 或已接替它的分支。本次审查基线 e45f831，工程在 android/。codex/hongguo-first 仅保存计划，不从它构建。保留未提交工作，不重置开发分支。
 - [参考发布版](https://github.com/aston314/hongguo-tv-releases)用于比较电视操作；[参考项目](https://github.com/aston314/hongguo-tv)用于理解模块职责。其本地页面与 Go 服务架构不同于直接加载官网。优先核对真实设备行为与可用的官方能力。保留自己的视觉、品牌与实现。
 - [交接包](https://github.com/chenqi1000y/TingMuTV/tree/codex/dot-handoff/handoff)内 index.html 和 design/preview 为视觉基准。先隐藏抖音，使用红果暖红横幅、左侧导航、七列海报、白色焦点、30 集分组和五列侧边选集。
 - 本轮优先于旧计划按阶段等待的描述。可在一个集成分支完成三条线，无需跨任务等合并。不要另建重复调度或自动合并。
 
-## 三条线使用同一个真实会话和作品标识
+## 先对照参考实现，再改厅幕
 
-|工作|当前断点|本轮必须接通|
+参考源码固定在 [aston314/hongguo-tv 的 bc22d7a](https://github.com/aston314/hongguo-tv/tree/bc22d7ae17ac28062966f6055df5a66c422fd49b)，发布仓库用于核对版本与电视体验。以下是源码比对，尚未在同一设备跑完两款应用。以下路径均位于参考工程 core/cmd/hongguotv。保留厅幕美术、仅红果、必须扫码三个产品决定。
+
+|用户动作|参考实现|厅幕当前差异与交付要求|
 |---|---|---|
-|A 官方扫码|OfficialLoginSession 能展示网页，OnlineEntry 的默认 loginOnly 仍为空。面板显示不等于已授权|绑定本次扫码、前台平台和官方有效会话。完成扫码确认后进入真实剧库。取消、换码和旧回调不得解锁。断网、登出或撤权停播。不要从截图、头像或 HTTP 成功猜测授权|
-|B 真实播放|OnlineScreen 仅有首页、访问、设置、退出。选集和播放面板存在但未接入完整路径|新增剧库、详情与观看路由。选择实际作品及稳定集 ID 后核验观看权限，连接平台允许的播放能力。首次有画面及声音才报告成功。接入 OnlineEpisodePanel、OnlinePlaybackOverlay 和真实进度事件，覆盖暂停、恢复、切集、重试、历史与返回焦点|
-|C 自动连播|PlaybackPublication 定义了 ENDED，仍需真实结束事件驱动|按当前作品、当前集、会话和播放实例识别有效结束事件。只对当前实例的自然结束切换一次。按真实目录取下一集，不按集号盲加。手动切集、重复结束、上一集迟到事件、退出和失效不能触发二次切换。连播关闭或末集时停止|
+|A 打开红果、手机扫码确认|[扫码会话](https://github.com/aston314/hongguo-tv/blob/bc22d7ae17ac28062966f6055df5a66c422fd49b/core/cmd/hongguotv/account_scan.go)和[电视扫码面板](https://github.com/aston314/hongguo-tv/blob/bc22d7ae17ac28062966f6055df5a66c422fd49b/core/cmd/hongguotv/ui/app.js#L4269-L4305)分别管理请求和显示。account_qr.go 只处理短信码，找剧扫码页也不用于登录。|OnlineActivity.kt 中 integratedAuthority 为空。给 HongguoSessionOwner 接入真实官方确认结果，区分待扫码、已扫待确认、已登录、过期、取消、失败。换码、返回或退后台后旧确认不得生效。账号头像、弹窗消失、网页刷新均不能解锁。|
+|A 确认后直接看剧库|[账号与同步](https://github.com/aston314/hongguo-tv/blob/bc22d7ae17ac28062966f6055df5a66c422fd49b/docs/account-sync.md)和[电视交互](https://github.com/aston314/hongguo-tv/blob/bc22d7ae17ac28062966f6055df5a66c422fd49b/docs/tv-design.md)将账号和电视页面分开管理。|catalogPort 为空，已有剧库和详情路由无法装入真实目录。用同一登录会话加载实际作品、封面、稳定剧集 ID 及顺序。验证方向键选剧、分组选集、返回原卡片。不得将整页官网替代厅幕剧库。|
+|B 选一集开始播放|[选集入口](https://github.com/aston314/hongguo-tv/blob/bc22d7ae17ac28062966f6055df5a66c422fd49b/core/cmd/hongguotv/ui/app.js#L8512)以当前剧的选集结果发起播放。|现有 NativeHongguoPlayback 仅接收 AssetFileDescriptor。先核实平台允许的实际播放方式，按实际输入对接播放器。网页播放能力不等于本地文件。如果只能使用官方网页播放器，保留厅幕导航并核实能否获得真实播放事件。缺少能力时写清具体断点。|
+|C 自然结束进入下一集|[片尾处理](https://github.com/aston314/hongguo-tv/blob/bc22d7ae17ac28062966f6055df5a66c422fd49b/core/cmd/hongguotv/ui/app.js#L9478-L9497)核对播放实例、实际播放和前后台状态，再决定续播。|已有对当前实例和首帧的检查、naturalEnd 与下一集选择，保留并接通真实目录与逐集授权。仅当前集自然结束触发一次，关闭连播、末集、失败、旧回调和手动切集均不得额外跳集。后台不能自行起播。|
+|退出后重新进入|[电视历史与焦点](https://github.com/aston314/hongguo-tv/blob/bc22d7ae17ac28062966f6055df5a66c422fd49b/docs/tv-design.md)区分观看进度和列表焦点。|当前使用 sessionOnly，不能声称已跨重启续看。绑定已确认的账号范围后保存进度。重启时先验证账号与权限，切换账号不能继承上个账号记录。|
+
+### 本轮交付顺序
+
+1. 在 PR #29 后续分支定位授权与剧库两个空接口的真实实现。交付时标出绑定位置、会话失效路径和实际作品进入播放器的调用位置。无需重新制作已有的剧库、播放器面板或超时提示。
+2. 本地独立试验 82bfc31 只验证了 MuMu 上官网登录码的显示、刷新和返回。它通过网页元素推测登录，依据链接数字找下一集，不合入正式观看路径，也不作为手机确认或连播证据。
+3. 对照参考应用与厅幕执行下方脚本，分别记录版本、设备、按键、预期、实际、第一处不同。参考应用的测试记录不能计入厅幕。只在需要手机本人确认时请求扫码，无须用户转交登录数据。
 
 A 等待手机扫码期间，B 和 C 可以在测试环境使用自有样片及测试会话验证状态与交互。此类测试只能记作组件验证。真实构建不得自动放行或混入假剧库。若缺官方授权或无法得到真实播放事件，提交具体失败页面、设备与脱敏错误，不得把推测写成平台拒绝。
 
