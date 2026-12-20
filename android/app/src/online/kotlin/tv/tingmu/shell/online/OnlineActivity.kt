@@ -30,6 +30,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import tv.tingmu.shell.online.auth.HongguoSessionOwner
+import tv.tingmu.shell.online.auth.HongguoSessionId
+import tv.tingmu.shell.online.auth.HongguoAuthority
+import tv.tingmu.shell.online.playback.*
+import tv.tingmu.shell.online.ui.episodes.OnlineEpisodePanel
 import tv.tingmu.shell.PlatformId
 import tv.tingmu.shell.online.ui.OnlineHome
 import tv.tingmu.shell.online.viewer.ProfileProbe
@@ -50,6 +55,18 @@ private val probeSlots = Semaphore(2)
  * a platform URL or skip the login boundary. Only the previously focused card is persisted. */
 class OnlineActivity : ComponentActivity() {
     private lateinit var entry: OnlineEntry
+    // No built-in demo account, directory or transport. Install both ports only with an
+    // approved official adapter; a login webpage cannot supply a native authority.
+    private val integratedAuthority: HongguoAuthority? = null
+    private val catalogPort: HongguoCatalogPort? = null
+    private lateinit var auth: HongguoSessionOwner
+    private var bound: HongguoSessionId? = null
+    private var works by mutableStateOf<List<HongguoWork>>(emptyList())
+    private var work by mutableStateOf<HongguoWork?>(null)
+    private var playback by mutableStateOf<NativeHongguoPlayback?>(null)
+    private var bookmarks: HongguoBookmarkStore? = null
+    private var lastWorkId: String? = null
+    private var continuous by mutableStateOf(true)
     private var official by mutableStateOf<OfficialLoginSession?>(null)
     private var officialError by mutableStateOf<String?>(null)
     private var frame by mutableStateOf<Frame?>(null)
@@ -63,10 +80,11 @@ class OnlineActivity : ComponentActivity() {
         val prefs = getSharedPreferences("online-home", MODE_PRIVATE)
         val initial = OnlinePhase.current.restored(prefs.all["last_card"] as? String)
         entry = OnlineEntry(initial)
+        auth = HongguoSessionOwner(integratedAuthority, { playback?.accessLost() }, ::authChanged)
         publish()
         setContent {
             val f = frame ?: return@setContent
-            val back = { closeOfficial(); entry.back(); publish() }
+            val back: () -> Unit = ::backOne
             BackHandler(onBack = back)
             LaunchedEffect(f.pending) {
                 val ticket = f.pending ?: return@LaunchedEffect
@@ -116,7 +134,9 @@ class OnlineActivity : ComponentActivity() {
                         val site = official
                         if (site != null && f.active && f.connected) {
                             key(site) {
-                                OfficialDocumentPanel(site, { openOfficial(f.platform) }, back)
+                                OfficialDocumentPanel(site, { openOfficial(f.platform) }, {
+                                    if (official === site && f.platform == PlatformId.HONGGUO && !auth.beginScan()) site.showVendorPanel()
+                                }, back)
                             }
                         } else {
                             TvNoticePanel("${f.platform.label}官方网页登录",
@@ -125,6 +145,22 @@ class OnlineActivity : ComponentActivity() {
                                 "打开官方网页", { openOfficial(f.platform); publish() }, back)
                         }
                     }
+                    OnlineScreen.LIBRARY -> HongguoLibrary(works, lastWorkId, { chosen ->
+                        if (bound != null && auth.current === bound && works.any { it === chosen }) {
+                            work = chosen; lastWorkId = chosen.id; entry.detail(); publish()
+                        }
+                    }, back)
+                    OnlineScreen.DETAIL -> work?.let { series ->
+                        val mark = bookmarks?.get(series.id)
+                        val previous = series.episodes.firstOrNull { it.id == mark?.episodeId }
+                        OnlineEpisodePanel(index = series.index, highlightedEpisode = previous?.number,
+                            onEpisodeChosen = { ix, number -> if (ix === series.index) {
+                                series.episodes.firstOrNull { it.number == number }?.let { chosen ->
+                                    startPlayer(series, chosen, resume = chosen === previous)
+                                }
+                            } }, onDismiss = back)
+                    } ?: Unit
+                    OnlineScreen.WATCH -> playback?.let { owner -> key(owner) { HongguoPlayerScreen(owner, back) } } ?: Unit
                     OnlineScreen.SETTINGS -> {
                         var checkedAt by remember { mutableStateOf<String?>(null) }
                         val local = if (f.connected) "已检测到联网能力；这不代表官网可达。" else "未检测到可用网络。"
@@ -161,6 +197,43 @@ class OnlineActivity : ComponentActivity() {
             }
         }
     }
+    private fun releasePlayer() {
+        val old = playback; playback = null; old?.close()
+        if (entry.screen == OnlineScreen.WATCH) { entry.back(); publish() }
+    }
+    private fun clearCatalog() {
+        releasePlayer(); bound = null; bookmarks?.close(); bookmarks = null
+        work = null; lastWorkId = null; works = emptyList(); entry.catalogInvalidated(); publish()
+    }
+    private fun authChanged() {
+        val live = auth.current
+        if (live == null) { clearCatalog(); return }
+        if (bound === live || entry.screen != OnlineScreen.ACCESS || !entry.connected || !entry.active) return
+        val port = catalogPort ?: return
+        val listed = try { port.catalog(live).toList() } catch (_: Exception) { return }
+        if (auth.current !== live || !entry.active || !entry.connected || entry.screen != OnlineScreen.ACCESS ||
+            listed.map { it.id }.distinct().size != listed.size) return
+        bound = live; works = listed; bookmarks = HongguoBookmarkStore.sessionOnly()
+        // Dispose only the document. Do not cancel this just-confirmed native session.
+        val old = official; official = null; old?.dispose()
+        entry.catalogReady(); publish()
+    }
+    private fun startPlayer(series: HongguoWork, episode: HongguoEpisode, resume: Boolean) {
+        val live = bound ?: return; val store = bookmarks ?: return; val port = catalogPort ?: return
+        if (auth.current !== live || !entry.active || !entry.connected || entry.screen != OnlineScreen.DETAIL || work !== series) return
+        val owner = NativeHongguoPlayback(live, auth, port, series, store)
+        owner.autoplay = continuous; playback = owner; entry.watch(); owner.select(episode, resume); publish()
+    }
+    private fun backOne() {
+        val player = playback
+        if (player != null && entry.screen == OnlineScreen.WATCH) {
+            if (player.showDrawer) { player.showDrawer = false; player.showControls = true; return }
+            if (player.showControls && player.error == null) { player.showControls = false; return }
+            continuous = player.autoplay; releasePlayer(); return
+        }
+        if (entry.screen == OnlineScreen.LIBRARY) { auth.invalidate(); clearCatalog(); return }
+        closeOfficial(); entry.back(); publish()
+    }
     private fun openOfficial(platform: PlatformId) {
         if (!entry.enterOfficialLogin(platform)) {
             if (platform == PlatformId.HONGGUO && entry.hongguoClearBusy && entry.screen == OnlineScreen.ACCESS) {
@@ -194,6 +267,7 @@ class OnlineActivity : ComponentActivity() {
     }
 
     private fun closeOfficial() {
+        auth.cancel()
         val closing = official
         official = null
         closing?.dispose()
@@ -219,6 +293,7 @@ class OnlineActivity : ComponentActivity() {
         val online = network != null && connectivity.getNetworkCapabilities(network)
             ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         if (!online) closeOfficial()
+        auth.network(online)
         entry.network(online)
         publish()
     }
@@ -226,11 +301,13 @@ class OnlineActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         entry.foreground(true)
+        auth.foreground(true)
         registerReceiver(monitor, IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION))
         syncNetwork()
     }
     override fun onPause() {
         closeOfficial()
+        auth.foreground(false)
         entry.foreground(false)
         unregisterReceiver(monitor)
         publish()
@@ -238,20 +315,21 @@ class OnlineActivity : ComponentActivity() {
     }
     override fun onDestroy() {
         closeOfficial()
+        auth.invalidate(); clearCatalog()
         entry.viewer.dispose()
         super.onDestroy()
     }
 }
 
 @Composable
-private fun OfficialDocumentPanel(site: OfficialLoginSession, reload: () -> Unit, back: () -> Unit) {
+private fun OfficialDocumentPanel(site: OfficialLoginSession, reload: () -> Unit, show: () -> Unit, back: () -> Unit) {
     val first = remember { FocusRequester() }
     Stage { u ->
         Column(Modifier.fillMaxSize().padding(horizontal = u.d(48), vertical = u.d(26)),
             verticalArrangement = Arrangement.spacedBy(u.d(10))) {
             Row(horizontalArrangement = Arrangement.spacedBy(u.d(20)),
                 verticalAlignment = Alignment.CenterVertically) {
-                Choice(if (site.ready) "显示官网扫码面板" else "官网加载中…", u, Modifier.focusRequester(first)) { site.showVendorPanel() }
+                Choice(if (site.ready) "显示官网扫码面板" else "官网加载中…", u, Modifier.focusRequester(first)) { show() }
                 Choice("重新加载", u, onClick = reload)
                 Choice("返回", u, onClick = back)
                 Label("${site.platform.label} · 官网网页", u.d(30), Muted)

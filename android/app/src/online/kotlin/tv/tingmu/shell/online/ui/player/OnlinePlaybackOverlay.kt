@@ -55,7 +55,7 @@ import androidx.tv.material3.Text
 import tv.tingmu.shell.PlatformId
 
 private class Units(val scale: Float) { fun d(px: Int) = (px * scale).dp }
-private enum class Slot { CLOSE, TRANSPORT, NEXT, EPISODES, SPEED }
+private enum class Slot { CLOSE, TRANSPORT, NEXT, EPISODES, SPEED, AUTOPLAY }
 private data class ButtonSpec(val slot: Slot, val text: String, val command: PlaybackControl?)
 private class Mount { var active = false }
 private val Ink = Color(0xFFFAFAFD)
@@ -102,6 +102,7 @@ internal fun OnlinePlaybackOverlay(
         add(ButtonSpec(Slot.TRANSPORT, primaryLabel, publication.playPause()))
         add(ButtonSpec(Slot.NEXT, "下一集", publication.next))
         add(ButtonSpec(Slot.EPISODES, "选集", publication.selectEpisode()))
+        publication.autoplay?.let { add(ButtonSpec(Slot.AUTOPLAY, if (it) "连播：开" else "连播：关", PlaybackControl.SetAutoplay(!it))) }
         publication.speedLabel?.let { add(ButtonSpec(Slot.SPEED, it, publication.nextSpeed())) }
     }
     val enabled = buttons.filter { it.command != null }.map(ButtonSpec::slot)

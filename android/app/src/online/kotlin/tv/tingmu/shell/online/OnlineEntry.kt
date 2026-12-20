@@ -7,7 +7,7 @@ import tv.tingmu.shell.online.viewer.SiteDataResult
 import tv.tingmu.shell.viewer.GuardedViewer
 import tv.tingmu.shell.viewer.SurfaceId
 
-internal enum class OnlineScreen { HOME, ACCESS, SETTINGS, EXIT }
+internal enum class OnlineScreen { HOME, ACCESS, SETTINGS, EXIT, LIBRARY, DETAIL, WATCH }
 internal class ProbeTicket(val platform: PlatformId)
 internal class IsolationTicket(val platform: PlatformId)
 internal class HongguoClearApproval
@@ -118,6 +118,11 @@ internal class OnlineEntry(
         isolationResult = observed
         // No call to viewer, authorization evidence, retry(), or website navigation here.
     }
+    // Called only by the native owner after pinning the authenticated catalog. No intent route.
+    fun catalogReady() { if (active && connected && platform == PlatformId.HONGGUO && screen == OnlineScreen.ACCESS) screen = OnlineScreen.LIBRARY }
+    fun detail() { if (screen == OnlineScreen.LIBRARY && active && connected) screen = OnlineScreen.DETAIL }
+    fun watch() { if (screen == OnlineScreen.DETAIL && active && connected) screen = OnlineScreen.WATCH }
+    fun catalogInvalidated() { if (screen in listOf(OnlineScreen.LIBRARY, OnlineScreen.DETAIL, OnlineScreen.WATCH)) screen = OnlineScreen.HOME }
     fun settings() {
         if (screen != OnlineScreen.HOME) return
         screen = OnlineScreen.SETTINGS
@@ -165,7 +170,12 @@ internal class OnlineEntry(
             login?.let(viewer::back)
             clearAttempt()
         }
-        screen = if (screen == OnlineScreen.HOME) OnlineScreen.EXIT else OnlineScreen.HOME
+        screen = when (screen) {
+            OnlineScreen.WATCH -> OnlineScreen.DETAIL
+            OnlineScreen.DETAIL -> OnlineScreen.LIBRARY
+            OnlineScreen.HOME -> OnlineScreen.EXIT
+            else -> OnlineScreen.HOME
+        }
         resetLocalClearView()
     }
 

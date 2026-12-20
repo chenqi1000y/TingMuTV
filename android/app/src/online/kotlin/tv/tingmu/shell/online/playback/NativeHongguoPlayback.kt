@@ -1,0 +1,186 @@
+package tv.tingmu.shell.online.playback
+
+import android.content.res.AssetFileDescriptor
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
+import android.view.SurfaceHolder
+import androidx.compose.runtime.*
+import java.net.URI
+import tv.tingmu.shell.PlatformId
+import tv.tingmu.shell.online.auth.HongguoSessionId
+import tv.tingmu.shell.online.auth.HongguoSessionOwner
+import tv.tingmu.shell.online.ui.episodes.*
+import tv.tingmu.shell.online.ui.player.*
+import tv.tingmu.shell.viewer.SurfaceId
+import tv.tingmu.shell.watch.WatchEntry
+
+/** The official provider supplies an immutable catalog snapshot for this exact session. Page is
+ * the public episode entitlement target, never a stream locator. No intents, files or WebView
+ * messages implement this port. Only provider-licensed, MediaPlayer-compatible assets belong here. */
+internal interface HongguoCatalogPort {
+    fun catalog(session: HongguoSessionId): List<HongguoWork>
+    // Synchronous handoff of an already available descriptor; no UI-thread networking.
+    fun asset(session: HongguoSessionId, work: String, episode: String): AssetFileDescriptor?
+}
+internal data class HongguoEpisode(val id: String, val number: EpisodeNumber, val officialPage: URI)
+internal class HongguoWork(val id: String, val title: String, episodes: List<HongguoEpisode>) {
+    val episodes = episodes.toList()
+    val index = requireNotNull(VerifiedEpisodeIndex.fromVerifiedMetadata(PlatformId.HONGGUO, title, this.episodes.map { it.number }))
+    init {
+        require(validHongguoContentId(id) && this.episodes.isNotEmpty() && this.episodes.all { validHongguoContentId(it.id) })
+        require(this.episodes.map { it.id }.distinct().size == this.episodes.size)
+        require(this.episodes.map { it.officialPage }.distinct().size == this.episodes.size)
+    }
+}
+
+/** Main thread. One physical decoder per generation. The natural-end signal is delivered only
+ * by MediaPlayer, never by displayed position, a timer, network error or a manual command. */
+internal class NativeHongguoPlayback(
+    private val session: HongguoSessionId, private val auth: HongguoSessionOwner,
+    private val port: HongguoCatalogPort, val work: HongguoWork,
+    private val bookmarks: HongguoBookmarkStore,
+) : PlaybackOverlayOwner {
+    private val run = HongguoSeriesRun(work.id, work.episodes.map { it.id })
+    private val ui = Handler(Looper.getMainLooper())
+    private var holder: SurfaceHolder? = null
+    private var player: MediaPlayer? = null
+    private var token: EpisodeRun? = null
+    private var item: PlaybackItem? = null
+    private var startedFrame = false
+    private var disposed = false
+    private var pendingResume = 0L
+    var videoAspect by mutableStateOf<Float?>(null); private set
+    var selected by mutableStateOf<HongguoEpisode?>(null); private set
+    var publication by mutableStateOf<PlaybackPublication?>(null); private set
+    var error by mutableStateOf<String?>(null); private set
+    var showDrawer by mutableStateOf(false)
+    var showControls by mutableStateOf(true)
+    var autoplay by mutableStateOf(true)
+
+    fun select(episode: HongguoEpisode, resume: Boolean = false) {
+        if (disposed || auth.current !== session || work.episodes.none { it === episode }) return
+        stopItem()
+        selected = episode
+        error = null; showDrawer = false; showControls = true
+        pendingResume = if (resume) run.resume(bookmarks.get(work.id))?.takeIf { it.episodeId == episode.id }?.positionMs ?: 0L else 0L
+        val next = run.begin(episode.id) ?: return
+        token = next
+        item = PlaybackItem(SurfaceId(), PlatformId.HONGGUO)
+        publish(PlaybackPhase.BUFFERING)
+        attachIfReady()
+    }
+    fun attach(value: SurfaceHolder) { if (!disposed) { holder = value; attachIfReady() } }
+    fun detach(value: SurfaceHolder) {
+        if (holder !== value) return
+        holder = null; stopItem()
+        if (!disposed) error = "播放画面已关闭。可返回，或恢复后重试。"
+    }
+    fun close() { disposed = true; holder = null; stopItem(); run.close() }
+    fun accessLost() { stopItem(); error = "当前集的观看资格未能确认。请返回或重试。" }
+    private fun stopItem() {
+        val old = player
+        player = null; token = null; item = null; publication = null; startedFrame = false; videoAspect = null
+        run.invalidateItem(); ui.removeCallbacks(sample)
+        old?.release()
+    }
+    private fun owns(t: EpisodeRun, p: MediaPlayer) = !disposed && player === p && token === t && run.isCurrent(t) && auth.current === session
+    private fun fail(t: EpisodeRun) {
+        if (token !== t) return
+        stopItem(); error = "该集未能继续播放。可重试或返回选集。"
+    }
+    private fun checked(t: EpisodeRun, action: () -> Unit): Boolean {
+        if (disposed || token !== t || !run.isCurrent(t)) return false
+        val e = selected ?: return false
+        var acted = false
+        val ok = try { auth.openAuthorized(session, WatchEntry.EPISODE, e.officialPage) {
+            if (!disposed && token === t && auth.current === session) { action(); acted = true }
+        } } catch (_: Exception) { false }
+        if (!ok || !acted) { fail(t); return false }
+        return !disposed && token === t && auth.current === session
+    }
+    private fun attachIfReady() {
+        val h = holder?.takeIf { it.surface.isValid } ?: return
+        val e = selected ?: return; val t = token ?: return
+        if (player != null) return
+        checked(t) {
+            val asset = port.asset(session, work.id, e.id) ?: error("no licensed asset")
+            asset.use { fd ->
+                if (disposed || token !== t || auth.current !== session) return@use
+                val p = MediaPlayer(); player = p
+                p.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
+                p.setDisplay(h)
+                // The AssetFileDescriptor overload is API 24+. Use the bounded descriptor on
+                // every supported version, preserving the provider's authorized asset range.
+                val length = fd.length
+                require(fd.startOffset >= 0 && length > 0)
+                p.setOnErrorListener { _, _, _ -> fail(t); true }
+                p.setDataSource(fd.fileDescriptor, fd.startOffset, length)
+                p.setOnVideoSizeChangedListener { _, w, hgt ->
+                    if (owns(t,p) && w > 0 && hgt > 0) videoAspect = w.toFloat() / hgt
+                }
+                p.setOnPreparedListener {
+                    if (owns(t,p)) checked(t) {
+                        if (pendingResume > 0 && p.duration > 0 && pendingResume < p.duration) {
+                            val position = pendingResume; pendingResume = 0
+                            p.setOnSeekCompleteListener { if (owns(t,p)) checked(t) { p.setOnSeekCompleteListener(null); p.start() } }
+                            p.seekTo(position.toInt())
+                        } else p.start()
+                    }
+                }
+                p.setOnInfoListener { _, info, _ ->
+                    if (info == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && owns(t,p)) checked(t) {
+                        startedFrame = run.firstFrame(t)
+                        if (startedFrame) { publish(PlaybackPhase.PLAYING); ui.removeCallbacks(sample); ui.post(sample) }
+                    }
+                    false
+                }
+                p.setOnCompletionListener {
+                    if (owns(t,p) && checked(t) { /* renew episode entitlement */ }) {
+                        val n = run.naturalEnd(t, autoplay); ui.removeCallbacks(sample)
+                        publish(PlaybackPhase.ENDED)
+                        work.episodes.firstOrNull { it.id == n }?.let { select(it) }
+                    }
+                }
+                p.prepareAsync()
+            }
+        }
+    }
+    private val sample = object : Runnable {
+        override fun run() {
+            val t = token ?: return; val p = player ?: return
+            if (!owns(t,p) || !startedFrame) return
+            if (checked(t) {
+                val pos = p.currentPosition.toLong(); val dur = p.duration.toLong().takeIf { it > 0 }
+                if (pos >= 0 && (dur == null || pos <= dur)) {
+                    if (p.isPlaying) run.progress(t,pos,dur)?.let(bookmarks::put)
+                    publish(if (p.isPlaying) PlaybackPhase.PLAYING else PlaybackPhase.PAUSED, PlaybackTiming(pos,dur))
+                }
+            } && owns(t,p)) ui.postDelayed(this, 750L)
+        }
+    }
+    private fun publish(phase: PlaybackPhase, timing: PlaybackTiming? = null) {
+        val current = selected ?: return
+        publication = item?.let { PlaybackPublication(it, phase, work.title, current.number, timing,
+            canPause = phase == PlaybackPhase.PLAYING, canResume = phase == PlaybackPhase.PAUSED,
+            canSelectEpisode = true, autoplay = autoplay, verifiedNextEpisode = work.episodes.getOrNull(work.episodes.indexOf(current)+1)?.number) }
+    }
+    override fun currentPublication() = publication?.takeIf { auth.current === session && !disposed }
+    override fun request(publication: PlaybackPublication, command: PlaybackControl) {
+        val live = currentPublication() ?: return
+        if (live.item !== publication.item || !live.supports(command)) return
+        val t = token ?: return
+        when (command) {
+            PlaybackControl.SelectEpisode -> showDrawer = true
+            is PlaybackControl.Next -> work.episodes.firstOrNull { it.number == command.episode }?.let { select(it) }
+            PlaybackControl.Pause, PlaybackControl.Resume -> checked(t) {
+                val p = player ?: return@checked
+                if (command == PlaybackControl.Pause) p.pause() else p.start()
+                publish(if (p.isPlaying) PlaybackPhase.PLAYING else PlaybackPhase.PAUSED)
+            }
+            is PlaybackControl.SetAutoplay -> { autoplay = command.enabled; publish(live.phase, live.timing) }
+            is PlaybackControl.Speed -> Unit
+        }
+    }
+}
