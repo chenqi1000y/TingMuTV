@@ -7,7 +7,7 @@ import tv.tingmu.shell.online.viewer.SiteDataResult
 import tv.tingmu.shell.viewer.GuardedViewer
 import tv.tingmu.shell.viewer.SurfaceId
 
-internal enum class OnlineScreen { HOME, ACCESS, SETTINGS, EXIT }
+internal enum class OnlineScreen { HOME, ACCESS, SETTINGS, EXIT, LIBRARY, DETAIL, WATCH }
 internal class ProbeTicket(val platform: PlatformId)
 internal class IsolationTicket(val platform: PlatformId)
 internal class HongguoClearApproval
@@ -17,11 +17,15 @@ internal class HongguoClearApproval
  * Network presence or the diagnostic HEAD result never grants a viewing or login permit. */
 internal class OnlineEntry(
     initial: PlatformId,
-    val viewer: GuardedViewer = GuardedViewer(initial),
-    private val loginOnly: (PlatformId) -> URI? = { null }
+    viewer: GuardedViewer? = null,
+    private val loginOnly: (PlatformId) -> URI? = { null },
+    val phase: OnlinePhase = OnlinePhase.current
 ) {
-    var platform = initial
+    var platform = phase.restored(initial.id)
         private set
+    val viewer = viewer ?: GuardedViewer(platform)
+    init { this.viewer.select(platform) }
+
     var screen = OnlineScreen.HOME
         private set
     var active = false
@@ -60,7 +64,7 @@ internal class OnlineEntry(
         clearAttempt()
     }
     fun select(next: PlatformId) {
-        if (platform == next) return
+        if (next !in phase.cards || platform == next) return
         platform = next
         viewer.select(next)
         clearAttempt()
@@ -69,16 +73,17 @@ internal class OnlineEntry(
     /** Opens only the informational document in a separate pre-auth display. Never creates a
      * WatchGate permit or pretends the document is the adapter's verified LOGIN_ONLY page. */
     fun enterOfficialLogin(next: PlatformId): Boolean {
-        if (!active || !connected || (screen != OnlineScreen.HOME && screen != OnlineScreen.ACCESS) ||
-            (next == PlatformId.HONGGUO && hongguoClearBusy)) return false
+        if (next !in phase.cards || !active || !connected ||
+            (screen != OnlineScreen.HOME && screen != OnlineScreen.ACCESS)) return false
         select(next)
         clearAttempt()
         screen = OnlineScreen.ACCESS
-        return true
+        // Present a local busy notice instead of ignoring OK on the home card. No writer permitted.
+        return !(next == PlatformId.HONGGUO && hongguoClearBusy)
     }
 
     fun enter(next: PlatformId) {
-        if (screen != OnlineScreen.HOME || !active || (next == PlatformId.HONGGUO && hongguoClearBusy)) return
+        if (next !in phase.cards || screen != OnlineScreen.HOME || !active || (next == PlatformId.HONGGUO && hongguoClearBusy)) return
         select(next)
         screen = OnlineScreen.ACCESS
         retry()
@@ -113,6 +118,11 @@ internal class OnlineEntry(
         isolationResult = observed
         // No call to viewer, authorization evidence, retry(), or website navigation here.
     }
+    // Called only by the native owner after pinning the authenticated catalog. No intent route.
+    fun catalogReady() { if (active && connected && platform == PlatformId.HONGGUO && screen == OnlineScreen.ACCESS) screen = OnlineScreen.LIBRARY }
+    fun detail() { if (screen == OnlineScreen.LIBRARY && active && connected) screen = OnlineScreen.DETAIL }
+    fun watch() { if (screen == OnlineScreen.DETAIL && active && connected) screen = OnlineScreen.WATCH }
+    fun catalogInvalidated() { if (screen in listOf(OnlineScreen.LIBRARY, OnlineScreen.DETAIL, OnlineScreen.WATCH)) screen = OnlineScreen.HOME }
     fun settings() {
         if (screen != OnlineScreen.HOME) return
         screen = OnlineScreen.SETTINGS
@@ -160,7 +170,12 @@ internal class OnlineEntry(
             login?.let(viewer::back)
             clearAttempt()
         }
-        screen = if (screen == OnlineScreen.HOME) OnlineScreen.EXIT else OnlineScreen.HOME
+        screen = when (screen) {
+            OnlineScreen.WATCH -> OnlineScreen.DETAIL
+            OnlineScreen.DETAIL -> OnlineScreen.LIBRARY
+            OnlineScreen.HOME -> OnlineScreen.EXIT
+            else -> OnlineScreen.HOME
+        }
         resetLocalClearView()
     }
 

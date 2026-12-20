@@ -33,6 +33,7 @@ private fun formatPlaybackTime(millis: Long): String {
 internal sealed interface PlaybackControl {
     data object Pause : PlaybackControl
     data object Resume : PlaybackControl
+    data class SetAutoplay(val enabled: Boolean) : PlaybackControl
     data object SelectEpisode : PlaybackControl
     data class Next(val episode: EpisodeNumber) : PlaybackControl
     data class Speed(val percentage: Int) : PlaybackControl
@@ -55,6 +56,7 @@ internal class PlaybackPublication(
     verifiedNextEpisode: EpisodeNumber? = null,
     val currentSpeedPercentage: Int? = null,
     supportedSpeedPercentages: Collection<Int> = emptyList(),
+    val autoplay: Boolean? = null,
 ) {
     init {
         require(currentSpeedPercentage == null || currentSpeedPercentage in 25..400)
@@ -90,6 +92,7 @@ internal class PlaybackPublication(
         PlaybackControl.Pause, PlaybackControl.Resume -> playPause() == control
         PlaybackControl.SelectEpisode -> selectEpisode() == control
         is PlaybackControl.Next -> next == control
+        is PlaybackControl.SetAutoplay -> autoplay != null && control.enabled != autoplay
         is PlaybackControl.Speed -> nextSpeed() == control
     }
 }

@@ -123,6 +123,10 @@ internal class WatchGate(
         return revision === observed && viewing === admitted && confirmed[platform] === attempt
     }
 
+    /** Stop only the active viewer (e.g. episode entitlement withdrawn). A current QR session
+     * may remain usable for another episode after a new per-target check. */
+    fun stopWatch() = invalidateViewer()
+
     private fun reset() {
         pending = null
         confirmed.clear()

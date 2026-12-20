@@ -74,6 +74,7 @@ private class Units(val scale: Float) {
 }
 
 private sealed interface PanelFocus {
+    data object Primary : PanelFocus
     data object Close : PanelFocus
     data class Group(val index: Int) : PanelFocus
     data class Episode(val number: EpisodeNumber) : PanelFocus
@@ -94,6 +95,8 @@ fun OnlineEpisodePanel(
     highlightedEpisode: EpisodeNumber? = null,
     onEpisodeChosen: ((VerifiedEpisodeIndex, EpisodeNumber) -> Unit)? = null,
     onDismiss: () -> Unit,
+    showPrimaryAction: Boolean = false,
+    detailPoster: (@Composable () -> Unit)? = null,
 ) {
     val drawer = placement == EpisodePanelPlacement.DRAWER
     val dispatch = remember { EpisodeDispatchGuard() }
@@ -120,7 +123,7 @@ fun OnlineEpisodePanel(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = u.d(28), vertical = u.d(24)),
             ) {
-                EpisodeBody(index, drawer, u, highlightedEpisode, onEpisodeChosen, dismiss, dispatch)
+                EpisodeBody(index, drawer, u, highlightedEpisode, onEpisodeChosen, dismiss, dispatch, showPrimaryAction, detailPoster)
             }
         }
     }
@@ -136,11 +139,15 @@ private fun EpisodeBody(
     onEpisodeChosen: ((VerifiedEpisodeIndex, EpisodeNumber) -> Unit)?,
     onDismiss: () -> Unit,
     dispatch: EpisodeDispatchGuard,
+    showPrimaryAction: Boolean,
+    detailPoster: (@Composable () -> Unit)?,
 ) {
     val groups = index?.groups.orEmpty()
     val chooseEnabled = index != null && onEpisodeChosen != null
     val start = index?.groupIndex(highlighted) ?: 0
+    val canPrimary = !drawer && showPrimaryAction && chooseEnabled && groups.isNotEmpty()
     val initial = when {
+        canPrimary -> PanelFocus.Primary
         groups.isEmpty() -> PanelFocus.Close
         chooseEnabled -> PanelFocus.Episode(highlighted?.takeIf { it in groups[start].numbers }
             ?: groups[start].numbers.first())
@@ -156,6 +163,7 @@ private fun EpisodeBody(
     val current = groups.getOrNull(renderedGroup)?.numbers.orEmpty()
     SideEffect { dispatch.publish(render) }
     val close = remember { FocusRequester() }
+    val primary = remember { FocusRequester() }
     val chips = remember(groups) { groups.map { FocusRequester() } }
     val grid = remember(render, current) { current.associateWith { FocusRequester() } }
     val keyboard = LocalInputModeManager.current
@@ -171,6 +179,7 @@ private fun EpisodeBody(
         withFrameNanos { }
         val requester = when (target) {
             PanelFocus.Close -> close
+            PanelFocus.Primary -> if (canPrimary) primary else close
             is PanelFocus.Group -> chips.getOrNull(target.index) ?: close
             is PanelFocus.Episode -> if (chooseEnabled) grid[target.number] ?: close else close
         }
@@ -193,7 +202,7 @@ private fun EpisodeBody(
         }
         EpisodeText(title, u.d(22), Modifier.weight(1f), bold = true)
         PanelButton("×", u, Modifier.size(u.d(43), u.d(38))
-            .neighbors(close, down = chips.getOrNull(renderedGroup))
+            .neighbors(close, down = if (canPrimary) primary else chips.getOrNull(renderedGroup))
             .testTag("episode-close").semantics { contentDescription = "关闭选集" },
             Color(0xFF252630), onClick = onDismiss)
     }
@@ -202,11 +211,37 @@ private fun EpisodeBody(
         EpisodeText("选集", u.d(16), bold = true)
         Box(Modifier.padding(top = u.d(7)).width(u.d(40)).height(u.d(2)).background(accent))
         val total = index.reportedTotal
-        if (total != null) {
-            EpisodeText("共 $total 集", u.d(18), Modifier.padding(top = u.d(18)), color = Muted)
-        }
-        index.synopsis?.let {
-            EpisodeText(it, u.d(16), Modifier.padding(top = u.d(12)), color = Muted, lines = 3)
+        if (canPrimary) {
+            val selectedNumber = highlighted?.takeIf { it in current } ?: current.firstOrNull()
+            Row(Modifier.fillMaxWidth().padding(top = u.d(16)),
+                horizontalArrangement = Arrangement.spacedBy(u.d(22)), verticalAlignment = Alignment.CenterVertically) {
+                detailPoster?.let { poster ->
+                    Box(Modifier.size(u.d(120), u.d(180)).clip(RoundedCornerShape(u.d(8)))) { poster() }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(u.d(11))) {
+                    total?.let { EpisodeText("共 $it 集", u.d(21), color = Ink, bold = true) }
+                    index.synopsis?.let { EpisodeText(it, u.d(16), color = Muted, lines = 2) }
+                    if (selectedNumber != null) {
+                        PanelButton(
+                            "▶  ${if (highlighted == selectedNumber) "续看" else "播放"}第 ${selectedNumber.value} 集",
+                            u, Modifier.width(u.d(150)).height(u.d(44))
+                                .neighbors(primary, toUp = close, down = chips.getOrNull(renderedGroup))
+                                .onFocusChanged { dispatch.focus(render, selectedNumber, it.isFocused) }
+                                .testTag("episode-primary"),
+                            fill = accent, ink = Color(0xFF190D14),
+                        ) {
+                            if (window.isWindowFocused && dispatch.accepts(render, selectedNumber)) {
+                                latestChoose?.invoke(index, selectedNumber)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if (total != null) EpisodeText("共 $total 集", u.d(18), Modifier.padding(top = u.d(18)), color = Muted)
+            index.synopsis?.let {
+                EpisodeText(it, u.d(16), Modifier.padding(top = u.d(12)), color = Muted, lines = 3)
+            }
         }
     }
     if (groups.isEmpty()) {
@@ -221,7 +256,7 @@ private fun EpisodeBody(
             val isActive = i == renderedGroup
             PanelButton(group.label, u,
                 Modifier.size(u.d(77), u.d(34)).neighbors(
-                    chips[i], chips.getOrNull(i - 1), chips.getOrNull(i + 1), close, first
+                    chips[i], chips.getOrNull(i - 1), chips.getOrNull(i + 1), if (canPrimary) primary else close, first
                 ).testTag("episode-group-${group.first}"),
                 fill = if (isActive) accent else Color(0xFF252630),
                 ink = if (isActive) Color(0xFF190D14) else Ink,

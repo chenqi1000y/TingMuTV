@@ -1,7 +1,7 @@
 name: Build and verify Android TV online Debug APK
 on:
   push:
-    branches: [feat/tingmu-network-integration]
+    branches: [feat/hongguo-first-tv]
   workflow_dispatch:
   workflow_call:
 
@@ -45,6 +45,16 @@ jobs:
           echo '498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  android/gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
           grep -Fxq 'distributionSha256Sum=d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab' android/gradle/wrapper/gradle-wrapper.properties
 
+      - name: Set monotonically increasing test version
+        run: |
+          set -euo pipefail
+          # Keep this workflow filename: each workflow has its own run-number sequence.
+          [[ "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]{0,7}$ ]]
+          [[ "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]?$ ]]
+          code=$((10#$GITHUB_RUN_NUMBER * 100 + 10#$GITHUB_RUN_ATTEMPT))
+          (( code <= 2100000000 ))
+          echo "TINGMU_BUILD_CODE=$code" >> "$GITHUB_ENV"
+
       - name: Run source contract tests
         working-directory: android
         run: |
@@ -63,11 +73,15 @@ jobs:
           java -version
           ./gradlew --no-daemon --console=plain --max-workers=2 \
             '-Dorg.gradle.jvmargs=-Xmx2304m -XX:MaxMetaspaceSize=640m -Dfile.encoding=UTF-8' \
+            "-PtingmuOnlineDebugVersionCode=$TINGMU_BUILD_CODE" \
             -Pkotlin.compiler.execution.strategy=in-process -Pandroid.builder.sdkDownload=false \
             :app:testOfflineDebugUnitTest :app:testOnlineDebugUnitTest \
             :app:processOfflineDebugMainManifest :app:assembleOnlineDebug
 
       - name: Verify the packaged manifest, signature and byte digest
+        env:
+          # Optional public fingerprint of a previously approved test signer, not a private key.
+          EXPECTED_DEBUG_CERT_SHA256: ${{ vars.TINGMU_DEBUG_CERT_SHA256 }}
         run: |
           set -euo pipefail
           apk=android/app/build/outputs/apk/online/debug/app-online-debug.apk
@@ -76,10 +90,19 @@ jobs:
           mkdir -p "$out/apk" "$out/evidence"
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs "$apk" | tee "$out/evidence/signature.txt"
           grep -Eq '^Verified using v[23] scheme .*: true$' "$out/evidence/signature.txt"
+          signer=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$out/evidence/signature.txt")
+          [[ "$signer" =~ ^[0-9a-f]{64}$ ]]
+          if [[ -n "$EXPECTED_DEBUG_CERT_SHA256" ]]; then
+            [[ "$signer" == "$EXPECTED_DEBUG_CERT_SHA256" ]] || { echo 'Unexpected debug signer' >&2; exit 1; }
+            pin=matched
+          else
+            pin=not-configured
+          fi
+          printf 'package=tv.tingmu.app.hongguo.debug\nversionCode=%s\nsignerSha256=%s\nsignerPin=%s\n' "$TINGMU_BUILD_CODE" "$signer" "$pin" > "$out/evidence/install-identity.txt"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" > "$out/evidence/badging.txt"
           "$APK_ANALYZER" manifest print "$apk" > "$out/evidence/online-AndroidManifest.xml"
           python3 .github/workflows/tools/verify_online_build.py android/app/build \
-            "$out/evidence/online-AndroidManifest.xml" | tee "$out/evidence/build-checks.json"
+            "$out/evidence/online-AndroidManifest.xml" --version-code "$TINGMU_BUILD_CODE" | tee "$out/evidence/build-checks.json"
           cp "$apk" "$out/apk/TingMuTV-online-debug.apk"
           (cd "$out/apk" && sha256sum TingMuTV-online-debug.apk) > "$out/evidence/SHA256SUMS"
           printf 'commit=%s\nrun=%s/%s/actions/runs/%s\nattempt=%s\nvariant=onlineDebug\n' \
