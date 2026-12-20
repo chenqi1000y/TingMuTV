@@ -1,6 +1,8 @@
 # 开发 BOT 工作约定
 
-**当前执行红果优先计划。** [开发顺序、验收与 DOT 指令](docs/HONGGUO-FIRST.md) 优先于下方旧版双站排期。基于 PR #27 的联网工程继续，允许同一开发者在独立分支连续负责 H1–H6。
+**当前任务** [T10 联合交付开工单](docs/DOT-HONGGUO.md)。从 PR #29 的最新开发分支接续，H2 登录、H3 播放和连播并行开发，同一 APK 验收。旧版顺序与分支说明冲突时以本条为准。
+
+**当前执行红果优先计划。** [开发顺序、验收与 DOT 指令](docs/HONGGUO-FIRST.md) 优先于下方旧版双站排期。基于 PR #29 的联网工程继续，允许同一开发者在独立分支连续负责 H1–H6。
 
 1. 阅读 README、docs/plan.md、docs/architecture.md、docs/ads.md、docs/qa.md。涉及 UI 再读 docs/product.md 和 design/spec.md。图文冲突以文字规范和实测能力为准。
 2. 首批可独立认领 T01、T02、T04。每个 BOT 只处理一项，在对应 Issue 标记负责人、范围与预计修改目录。没有设备时提交待测项，不能把桌面浏览结果记成电视通过。
