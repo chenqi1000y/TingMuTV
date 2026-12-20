@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.SurfaceHolder
 import androidx.compose.runtime.*
 import java.net.URI
@@ -41,6 +42,8 @@ internal class HongguoWork(
     }
 }
 
+internal class PlaybackIssue(val message: String)
+
 /** Main thread. One physical decoder per generation. The natural-end signal is delivered only
  * by MediaPlayer, never by displayed position, a timer, network error or a manual command. */
 internal class NativeHongguoPlayback(
@@ -50,6 +53,8 @@ internal class NativeHongguoPlayback(
 ) : PlaybackOverlayOwner {
     private val run = HongguoSeriesRun(work.id, work.episodes.map { it.id })
     private val ui = Handler(Looper.getMainLooper())
+    private val startup = PlaybackStartupDeadline(30_000L, SystemClock::uptimeMillis,
+        { task, delay -> ui.postDelayed(task, delay) }, { task -> ui.removeCallbacks(task) })
     private var holder: SurfaceHolder? = null
     private var player: MediaPlayer? = null
     private var token: EpisodeRun? = null
@@ -60,7 +65,8 @@ internal class NativeHongguoPlayback(
     var videoAspect by mutableStateOf<Float?>(null); private set
     var selected by mutableStateOf<HongguoEpisode?>(null); private set
     var publication by mutableStateOf<PlaybackPublication?>(null); private set
-    var error by mutableStateOf<String?>(null); private set
+    var issue by mutableStateOf<PlaybackIssue?>(null); private set
+    val error: String? get() = issue?.message
     var showDrawer by mutableStateOf(false)
     var showControls by mutableStateOf(true)
     var autoplay by mutableStateOf(true)
@@ -69,32 +75,49 @@ internal class NativeHongguoPlayback(
         if (disposed || auth.current !== session || work.episodes.none { it === episode }) return
         stopItem()
         selected = episode
-        error = null; showDrawer = false; showControls = true
+        issue = null; showDrawer = false; showControls = true
         pendingResume = if (resume) run.resume(bookmarks.get(work.id))?.takeIf { it.episodeId == episode.id }?.positionMs ?: 0L else 0L
         val next = run.begin(episode.id) ?: return
         token = next
         item = PlaybackItem(SurfaceId(), PlatformId.HONGGUO)
         publish(PlaybackPhase.BUFFERING)
-        attachIfReady()
+        // Begin before the surface attaches: a missing surface must not buffer forever either.
+        val armed = startup.start(next) {
+            val message = if (auth.current === session) "30 秒内没有出现画面。可重试本集或返回。"
+                else "当前集的观看资格未能确认。请返回。"
+            fail(next, message)
+        }
+        if (!armed) fail(next, "无法安全开始播放。可重试本集或返回。")
+        else attachIfReady()
     }
+
+    /** A D-pad action, never automatic. Ignore stale error overlays, and re-admit the same item
+     * through the current session's exact entitlement before attaching a new decoder. */
+    fun retry(shown: PlaybackIssue) {
+        if (disposed || issue !== shown || token != null || auth.current !== session) return
+        selected?.let { select(it, resume = true) }
+    }
+
     fun attach(value: SurfaceHolder) { if (!disposed) { holder = value; attachIfReady() } }
     fun detach(value: SurfaceHolder) {
         if (holder !== value) return
         holder = null; stopItem()
-        if (!disposed) error = "播放画面已关闭。可返回，或恢复后重试。"
+        if (!disposed) showIssue("播放画面已关闭。可重试本集或返回。")
     }
     fun close() { disposed = true; holder = null; stopItem(); run.close() }
-    fun accessLost() { stopItem(); error = "当前集的观看资格未能确认。请返回或重试。" }
+    fun accessLost() { stopItem(); if (!disposed) showIssue("当前集的观看资格未能确认。请返回或重试。") }
+    private fun showIssue(message: String) { showDrawer = false; issue = PlaybackIssue(message) }
     private fun stopItem() {
         val old = player
         player = null; token = null; item = null; publication = null; startedFrame = false; videoAspect = null
-        run.invalidateItem(); ui.removeCallbacks(sample)
+        run.invalidateItem(); startup.cancel(); ui.removeCallbacks(sample)
         old?.release()
     }
     private fun owns(t: EpisodeRun, p: MediaPlayer) = !disposed && player === p && token === t && run.isCurrent(t) && auth.current === session
-    private fun fail(t: EpisodeRun) {
-        if (token !== t) return
-        stopItem(); error = "该集未能继续播放。可重试或返回选集。"
+    private fun fail(t: EpisodeRun, message: String = "该集未能继续播放。可重试或返回选集。") {
+        if (disposed || token !== t || !run.isCurrent(t)) return
+        // Invalidate generation and delayed work before synchronously releasing the player.
+        stopItem(); showIssue(message)
     }
     private fun checked(t: EpisodeRun, action: () -> Unit): Boolean {
         if (disposed || token !== t || !run.isCurrent(t)) return false
@@ -109,11 +132,11 @@ internal class NativeHongguoPlayback(
     private fun attachIfReady() {
         val h = holder?.takeIf { it.surface.isValid } ?: return
         val e = selected ?: return; val t = token ?: return
-        if (player != null) return
+        if (player != null || !startup.stillStarting(t)) return
         checked(t) {
             val asset = port.asset(session, work.id, e.id) ?: error("no licensed asset")
             asset.use { fd ->
-                if (disposed || token !== t || auth.current !== session) return@use
+                if (disposed || token !== t || auth.current !== session || !startup.stillStarting(t)) return@use
                 val p = MediaPlayer(); player = p
                 p.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
                 p.setDisplay(h)
@@ -127,16 +150,24 @@ internal class NativeHongguoPlayback(
                     if (owns(t,p) && w > 0 && hgt > 0) videoAspect = w.toFloat() / hgt
                 }
                 p.setOnPreparedListener {
-                    if (owns(t,p)) checked(t) {
+                    if (owns(t,p)) checked(t) prepared@ {
+                        if (!startup.stillStarting(t)) return@prepared
                         if (pendingResume > 0 && p.duration > 0 && pendingResume < p.duration) {
                             val position = pendingResume; pendingResume = 0
-                            p.setOnSeekCompleteListener { if (owns(t,p)) checked(t) { p.setOnSeekCompleteListener(null); p.start() } }
+                            p.setOnSeekCompleteListener {
+                                if (owns(t,p)) checked(t) resumeStart@ {
+                                    if (!startup.stillStarting(t)) return@resumeStart
+                                    p.setOnSeekCompleteListener(null)
+                                    p.start()
+                                }
+                            }
                             p.seekTo(position.toInt())
                         } else p.start()
                     }
                 }
                 p.setOnInfoListener { _, info, _ ->
-                    if (info == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && owns(t,p)) checked(t) {
+                    if (info == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && owns(t,p) && !startedFrame) checked(t) rendered@ {
+                        if (!startup.firstFrame(t)) return@rendered
                         startedFrame = run.firstFrame(t)
                         if (startedFrame) { publish(PlaybackPhase.PLAYING); ui.removeCallbacks(sample); ui.post(sample) }
                     }
@@ -144,12 +175,16 @@ internal class NativeHongguoPlayback(
                 }
                 p.setOnCompletionListener {
                     if (owns(t,p) && checked(t) { /* renew episode entitlement */ }) {
+                        if (!startedFrame) {
+                            fail(t, "还没有出现画面，播放已结束。可重试本集或返回。")
+                            return@setOnCompletionListener
+                        }
                         val n = run.naturalEnd(t, autoplay); ui.removeCallbacks(sample)
                         publish(PlaybackPhase.ENDED)
                         work.episodes.firstOrNull { it.id == n }?.let { select(it) }
                     }
                 }
-                p.prepareAsync()
+                if (startup.stillStarting(t) && owns(t,p)) p.prepareAsync()
             }
         }
     }

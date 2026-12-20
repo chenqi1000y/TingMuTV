@@ -19,7 +19,7 @@ import tv.tingmu.shell.ui.TvNoticePanel
 
 @Composable
 internal fun HongguoPlayerScreen(playback: NativeHongguoPlayback, back: () -> Unit) {
-    val problem = playback.error
+    val problem = playback.issue
     val ep = playback.selected
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         // Keep the Surface mounted while showing native controls, errors or the episode drawer.
@@ -27,11 +27,13 @@ internal fun HongguoPlayerScreen(playback: NativeHongguoPlayback, back: () -> Un
             setSecure(true)
             holder.addCallback(object : SurfaceHolder.Callback {
                 override fun surfaceCreated(h: SurfaceHolder) = playback.attach(h)
-                override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, hgt: Int) = Unit
+                override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, hgt: Int) = playback.attach(h)
                 override fun surfaceDestroyed(h: SurfaceHolder) = playback.detach(h)
             })
         } }, modifier = playback.videoAspect?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize())
-        if (problem != null) TvNoticePanel("红果播放", problem, "重试本集", { ep?.let { playback.select(it, true) } }, back)
+        if (problem != null) key(problem) {
+            TvNoticePanel("红果播放", problem.message, "重试本集", { playback.retry(problem) }, back)
+        }
         else if (playback.showDrawer) OnlineEpisodePanel(playback.work.index, EpisodePanelPlacement.DRAWER, ep?.number,
             { index, n -> if (index === playback.work.index) playback.work.episodes.firstOrNull { it.number == n }?.let { playback.select(it) } },
             { playback.showDrawer = false; playback.showControls = true })
