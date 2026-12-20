@@ -65,7 +65,7 @@ class OnlineActivity : ComponentActivity() {
     private var work by mutableStateOf<HongguoWork?>(null)
     private var playback by mutableStateOf<NativeHongguoPlayback?>(null)
     private var bookmarks: HongguoBookmarkStore? = null
-    private var lastWorkId: String? = null
+    private var browse: HongguoBrowseState? = null
     private var continuous by mutableStateOf(true)
     private var official by mutableStateOf<OfficialLoginSession?>(null)
     private var officialError by mutableStateOf<String?>(null)
@@ -145,21 +145,29 @@ class OnlineActivity : ComponentActivity() {
                                 "打开官方网页", { openOfficial(f.platform); publish() }, back)
                         }
                     }
-                    OnlineScreen.LIBRARY -> HongguoLibrary(works, lastWorkId, { chosen ->
-                        if (bound != null && auth.current === bound && works.any { it === chosen }) {
-                            work = chosen; lastWorkId = chosen.id; entry.detail(); publish()
+                    OnlineScreen.LIBRARY, OnlineScreen.DETAIL -> {
+                        // Keep the library composed under the non-interactive detail scrim; when
+                        // it closes the previous work can recover focus without a new catalog read.
+                        val detail = f.screen == OnlineScreen.DETAIL
+                        val recent = works.filter { bookmarks?.get(it.id) != null }.mapTo(mutableSetOf()) { it.id }
+                        browse?.let { state -> HongguoLibrary(works, state, recent, active = !detail, { chosen ->
+                            if (entry.screen == OnlineScreen.LIBRARY && bound != null &&
+                                auth.current === bound && works.any { it === chosen }) {
+                                work = chosen; entry.detail(); publish()
+                            }
+                        }, back) }
+                        if (detail) work?.let { series ->
+                            val mark = bookmarks?.get(series.id)
+                            val previous = series.episodes.firstOrNull { it.id == mark?.episodeId }
+                            OnlineEpisodePanel(index = series.index, highlightedEpisode = previous?.number,
+                                onEpisodeChosen = { ix, number -> if (ix === series.index) {
+                                    series.episodes.firstOrNull { it.number == number }?.let { chosen ->
+                                        startPlayer(series, chosen, resume = chosen === previous)
+                                    }
+                                } }, onDismiss = back, showPrimaryAction = true,
+                                detailPoster = series.poster?.let { poster -> { ProviderPoster(poster, Modifier.fillMaxSize()) } })
                         }
-                    }, back)
-                    OnlineScreen.DETAIL -> work?.let { series ->
-                        val mark = bookmarks?.get(series.id)
-                        val previous = series.episodes.firstOrNull { it.id == mark?.episodeId }
-                        OnlineEpisodePanel(index = series.index, highlightedEpisode = previous?.number,
-                            onEpisodeChosen = { ix, number -> if (ix === series.index) {
-                                series.episodes.firstOrNull { it.number == number }?.let { chosen ->
-                                    startPlayer(series, chosen, resume = chosen === previous)
-                                }
-                            } }, onDismiss = back)
-                    } ?: Unit
+                    }
                     OnlineScreen.WATCH -> playback?.let { owner -> key(owner) { HongguoPlayerScreen(owner, back) } } ?: Unit
                     OnlineScreen.SETTINGS -> {
                         var checkedAt by remember { mutableStateOf<String?>(null) }
@@ -203,7 +211,7 @@ class OnlineActivity : ComponentActivity() {
     }
     private fun clearCatalog() {
         releasePlayer(); bound = null; bookmarks?.close(); bookmarks = null
-        work = null; lastWorkId = null; works = emptyList(); entry.catalogInvalidated(); publish()
+        work = null; browse = null; works = emptyList(); entry.catalogInvalidated(); publish()
     }
     private fun authChanged() {
         val live = auth.current
@@ -212,8 +220,9 @@ class OnlineActivity : ComponentActivity() {
         val port = catalogPort ?: return
         val listed = try { port.catalog(live).toList() } catch (_: Exception) { return }
         if (auth.current !== live || !entry.active || !entry.connected || entry.screen != OnlineScreen.ACCESS ||
-            listed.map { it.id }.distinct().size != listed.size) return
-        bound = live; works = listed; bookmarks = HongguoBookmarkStore.sessionOnly()
+            listed.map { it.id }.distinct().size != listed.size ||
+            listed.sumOf { it.poster?.bytes?.toLong() ?: 0L } > 24L * 1024 * 1024) return
+        bound = live; works = listed; bookmarks = HongguoBookmarkStore.sessionOnly(); browse = HongguoBrowseState()
         // Dispose only the document. Do not cancel this just-confirmed native session.
         val old = official; official = null; old?.dispose()
         entry.catalogReady(); publish()

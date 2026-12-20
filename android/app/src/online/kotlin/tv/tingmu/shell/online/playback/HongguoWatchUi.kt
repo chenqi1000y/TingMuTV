@@ -5,7 +5,6 @@ import android.view.SurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -16,30 +15,7 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.viewinterop.AndroidView
 import tv.tingmu.shell.online.ui.episodes.*
 import tv.tingmu.shell.online.ui.player.OnlinePlaybackOverlay
-import tv.tingmu.shell.ui.*
-
-@Composable
-internal fun HongguoLibrary(works: List<HongguoWork>, focusedId: String?, choose: (HongguoWork) -> Unit, back: () -> Unit) {
-    Stage { u ->
-        val ref = remember { FocusRequester() }
-        val target = works.indexOfFirst { it.id == focusedId }.coerceAtLeast(0)
-        val grid = rememberLazyGridState(initialFirstVisibleItemIndex = target)
-        Column(Modifier.fillMaxSize().padding(u.d(48)), verticalArrangement = Arrangement.spacedBy(u.d(22))) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(u.d(28))) {
-                Label("红果短剧 · 剧库", u.d(48), bold = true)
-                Choice("返回", u, if (works.isEmpty()) Modifier.focusRequester(ref) else Modifier, back)
-            }
-            if (works.isEmpty()) Label("当前账号没有可浏览的作品。", u.d(30), Muted)
-            LazyVerticalGrid(GridCells.Fixed(7), state = grid, horizontalArrangement = Arrangement.spacedBy(u.d(12)), verticalArrangement = Arrangement.spacedBy(u.d(18))) {
-                itemsIndexed(works, key = { _, w -> w.id }) { i, w ->
-                    Choice(w.title, u, if (i == target) Modifier.focusRequester(ref) else Modifier) { choose(w) }
-                    if (i == target) LaunchedEffect(w.id) { ref.requestFocus() }
-                }
-            }
-        }
-        if (works.isEmpty()) LaunchedEffect(Unit) { ref.requestFocus() }
-    }
-}
+import tv.tingmu.shell.ui.TvNoticePanel
 
 @Composable
 internal fun HongguoPlayerScreen(playback: NativeHongguoPlayback, back: () -> Unit) {

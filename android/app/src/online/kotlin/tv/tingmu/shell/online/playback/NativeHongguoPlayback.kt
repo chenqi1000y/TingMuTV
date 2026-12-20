@@ -20,14 +20,20 @@ import tv.tingmu.shell.watch.WatchEntry
  * the public episode entitlement target, never a stream locator. No intents, files or WebView
  * messages implement this port. Only provider-licensed, MediaPlayer-compatible assets belong here. */
 internal interface HongguoCatalogPort {
+    // Page/downsample provider thumbnails before returning. This snapshot may use at most 24 MiB for art.
     fun catalog(session: HongguoSessionId): List<HongguoWork>
     // Synchronous handoff of an already available descriptor; no UI-thread networking.
     fun asset(session: HongguoSessionId, work: String, episode: String): AssetFileDescriptor?
 }
 internal data class HongguoEpisode(val id: String, val number: EpisodeNumber, val officialPage: URI)
-internal class HongguoWork(val id: String, val title: String, episodes: List<HongguoEpisode>) {
+internal class HongguoWork(
+    val id: String, title: String, episodes: List<HongguoEpisode>,
+    synopsis: String? = null, reportedTotal: Int? = null, val poster: HongguoPoster? = null,
+) {
     val episodes = episodes.toList()
-    val index = requireNotNull(VerifiedEpisodeIndex.fromVerifiedMetadata(PlatformId.HONGGUO, title, this.episodes.map { it.number }))
+    val index = requireNotNull(VerifiedEpisodeIndex.fromVerifiedMetadata(PlatformId.HONGGUO, title, this.episodes.map { it.number },
+        synopsis?.takeIf { text -> text.length <= 2_000 && text.none(Char::isISOControl) }, reportedTotal))
+    val title: String get() = index.title
     init {
         require(validHongguoContentId(id) && this.episodes.isNotEmpty() && this.episodes.all { validHongguoContentId(it.id) })
         require(this.episodes.map { it.id }.distinct().size == this.episodes.size)
